@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Algamon Tracker | Diagnostics</title>
+    <style>
+      :root {
+        font-family:
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          sans-serif;
+        color: #e5e7eb;
+        background: #0b1220;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 20px;
+      }
+      main {
+        max-width: 980px;
+        margin: auto;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 22px;
+      }
+      h1 {
+        font-size: 1.5rem;
+        margin: 0;
+      }
+      h2 {
+        font-size: 1rem;
+        margin: 0 0 12px;
+      }
+      p {
+        margin: 6px 0;
+        color: #aab5c5;
+      }
+      .pill {
+        border-radius: 999px;
+        padding: 7px 12px;
+        background: #253247;
+        color: #e5e7eb;
+        font-weight: 700;
+        font-size: 0.8rem;
+      }
+      .online {
+        background: #143d32;
+        color: #83e7b7;
+      }
+      .offline {
+        background: #4c2227;
+        color: #ffb4b4;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+      .card,
+      .panel {
+        background: #151f30;
+        border: 1px solid #29364b;
+        border-radius: 14px;
+        padding: 18px;
+      }
+      .label {
+        color: #aab5c5;
+        font-size: 0.85rem;
+      }
+      .value {
+        font-size: 1.6rem;
+        font-weight: 750;
+        margin-top: 8px;
+        overflow-wrap: anywhere;
+      }
+      .small {
+        font-size: 0.8rem;
+        color: #aab5c5;
+      }
+      .panel {
+        margin-bottom: 16px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 11px 8px;
+        border-bottom: 1px solid #29364b;
+        font-size: 0.85rem;
+        vertical-align: top;
+      }
+      th {
+        color: #aab5c5;
+      }
+      td {
+        overflow-wrap: anywhere;
+      }
+      .scroll {
+        overflow-x: auto;
+      }
+      .error {
+        color: #ffb4b4;
+      }
+      .warning {
+        color: #ffd38c;
+      }
+      .info {
+        color: #83e7b7;
+      }
+      button {
+        border: 1px solid #415575;
+        background: #26364f;
+        color: white;
+        padding: 9px 13px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      select {
+        background: #26364f;
+        color: white;
+        border: 1px solid #415575;
+        border-radius: 8px;
+        padding: 8px;
+      }
+      #notice {
+        margin-bottom: 12px;
+      }
+      a {
+        color: #a9c9ff;
+      }
+      @media (max-width: 600px) {
+        body {
+          padding: 12px;
+        }
+        .card,
+        .panel {
+          padding: 13px;
+        }
+        th,
+        td {
+          font-size: 0.75rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>Algamon Tracker</h1>
+          <p>
+            Remote device diagnostics · <strong id="truck">TRUCK-001</strong>
+          </p>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center">
+          <span id="status" class="pill">Checking…</span
+          ><button id="refresh" type="button">Refresh</button>
+        </div>
+      </header>
+      <div id="notice" class="small">Fetching diagnostics…</div>
+      <div class="grid">
+        <div class="card">
+          <div class="label">Last update</div>
+          <div class="value" id="last">—</div>
+          <div class="small" id="age">—</div>
+        </div>
+        <div class="card">
+          <div class="label">LTE connection</div>
+          <div class="value" id="lte">—</div>
+          <div class="small">As reported by device</div>
+        </div>
+        <div class="card">
+          <div class="label">GPS fix</div>
+          <div class="value" id="fix">—</div>
+          <div class="small">Most recent diagnostic</div>
+        </div>
+        <div class="card">
+          <div class="label">Satellites</div>
+          <div class="value" id="satellites">—</div>
+          <div class="small">Reported by NEO-M8N</div>
+        </div>
+        <div class="card">
+          <div class="label">ESP32 uptime</div>
+          <div class="value" id="uptime">—</div>
+          <div class="small">At last diagnostic</div>
+        </div>
+        <div class="card">
+          <div class="label">NMEA received</div>
+          <div class="value" id="nmea">—</div>
+          <div class="small" id="checksum">Checksum errors: —</div>
+        </div>
+      </div>
+      <section class="panel">
+        <h2>Recent events</h2>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Level</th>
+                <th>Event</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody id="events">
+              <tr>
+                <td colspan="4">Loading…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <p class="small">
+        Updates every 10 seconds. “Online” means a recent diagnostic reached
+        Django (within 90 seconds), not that a live connection is guaranteed.
+        Times use your browser's timezone.
+        <a href="/api/gps/logs/latest/">Raw logs</a>
+      </p>
+    </main>
+    <script>
+      (() => {
+        const API = "/api/gps/logs/latest/?truck_id=TRUCK-001";
+        const $ = (id) => document.getElementById(id);
+        let latestTime = null,
+          busy = false;
+        const formatDate = (s) => new Date(s).toLocaleString();
+        const elapsed = (ms) =>
+          ms == null
+            ? "—"
+            : ms < 60000
+              ? Math.floor(ms / 1000) + " sec"
+              : ms < 3600000
+                ? Math.floor(ms / 60000) +
+                  " min " +
+                  Math.floor((ms % 60000) / 1000) +
+                  " sec"
+                : Math.floor(ms / 3600000) +
+                  " hr " +
+                  Math.floor((ms % 3600000) / 60000) +
+                  " min";
+        const field = (str, key) => {
+          const m = String(str || "").match(
+            new RegExp("(?:^|;\\s*)" + key + "=([^;]+)"),
+          );
+          return m ? m[1].trim() : null;
+        };
+        function freshness() {
+          if (!latestTime) return;
+          const age = Date.now() - latestTime;
+          const online = age >= 0 && age < 90000;
+          $("status").textContent = online ? "Recent data" : "Offline / stale";
+          $("status").className = "pill " + (online ? "online" : "offline");
+          $("age").textContent =
+            "Received " + elapsed(Math.max(0, age)) + " ago";
+        }
+        async function refresh() {
+          if (busy) return;
+          busy = true;
+          $("refresh").disabled = true;
+          try {
+            const res = await fetch(API, {
+              credentials: "same-origin",
+              cache: "no-store",
+            });
+            if (!res.ok)
+              throw Error(
+                "HTTP " +
+                  res.status +
+                  (res.status === 403 ? " — sign in as staff" : ""),
+              );
+            const data = await res.json();
+            if (!data.success || !Array.isArray(data.logs))
+              throw Error("Unexpected response");
+            const logs = data.logs;
+            const newest = logs[0];
+            const diag = logs.find((x) => x.event === "GPS_DIAGNOSTIC");
+            latestTime = newest ? Date.parse(newest.timestamp) : null;
+            $("last").textContent = newest
+              ? new Date(newest.timestamp).toLocaleTimeString()
+              : "No logs";
+            $("truck").textContent = newest?.truck_id || "TRUCK-001";
+            $("lte").textContent = diag
+              ? { true: "Connected", false: "Disconnected" }[
+                  field(diag.message, "lte")
+                ] || "Unknown"
+              : "—";
+            $("fix").textContent = diag
+              ? { yes: "Valid", no: "No fix" }[field(diag.message, "fix")] ||
+                "Unknown"
+              : "—";
+            $("satellites").textContent = diag?.satellites ?? "—";
+            $("uptime").textContent = diag ? elapsed(diag.uptime_ms) : "—";
+            $("nmea").textContent = diag
+              ? (field(diag.message, "nmea_chars") ?? "—")
+              : "—";
+            $("checksum").textContent =
+              "Checksum errors: " +
+              (diag ? (field(diag.message, "checksum_failures") ?? "—") : "—");
+            const body = $("events");
+            body.replaceChildren();
+            if (!logs.length) {
+              const tr = document.createElement("tr"),
+                td = document.createElement("td");
+              td.colSpan = 4;
+              td.textContent = "No diagnostic events yet";
+              tr.append(td);
+              body.append(tr);
+            }
+            logs.forEach((log) => {
+              const tr = document.createElement("tr");
+              [
+                formatDate(log.timestamp),
+                log.level,
+                log.event,
+                log.message,
+              ].forEach((value, i) => {
+                const td = document.createElement("td");
+                td.textContent = value ?? "—";
+                if (i === 1)
+                  td.className = String(log.level || "").toLowerCase();
+                tr.append(td);
+              });
+              body.append(tr);
+            });
+            $("notice").textContent =
+              "Last checked " +
+              new Date().toLocaleTimeString() +
+              " · " +
+              logs.length +
+              " events";
+            freshness();
+          } catch (e) {
+            $("notice").textContent =
+              "Could not load diagnostics: " + e.message;
+            $("status").textContent = "Unable to check";
+            $("status").className = "pill offline";
+          } finally {
+            busy = false;
+            $("refresh").disabled = false;
+          }
+        }
+        $("refresh").addEventListener("click", refresh);
+        refresh();
+        setInterval(refresh, 10000);
+        setInterval(freshness, 1000);
+      })();
+    </script>
+  </body>
+</html>

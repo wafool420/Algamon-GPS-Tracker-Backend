@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Django databases
+db.sqlite3
+db.sqlite3-*
+*.sqlite3
+*.sqlite3-*
+*.db
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# Generated files
+media/
+staticfiles/
+*.log
+
+# Development
+.vscode/
+.idea/
+.DS_Store

@@ -1,0 +1,254 @@
+import json
+
+import secrets
+from django.conf import settings
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
+
+from .models import GPSLocation, GPSDeviceStatus, GPSDeviceLog
+from django.contrib.admin.views.decorators import staff_member_required
+from django.views.decorators.http import require_GET, require_POST
+from django.shortcuts import render
+
+@staff_member_required
+def diagnostics_page(request):
+    return render(request, "gps_tracker/diagnostics.html")
+
+# Temporary prototype endpoint.
+# Add device authentication before exposing publicly.
+@csrf_exempt
+@require_http_methods(["POST"])
+def receive_gps(request):
+
+    expected_key = settings.GPS_DEVICE_API_KEY
+    provided_key = request.headers.get("X-Device-Key", "")
+
+    if not expected_key or not secrets.compare_digest(
+        provided_key, expected_key
+    ):
+        return JsonResponse({
+            "success": False,
+            "error": "Unauthorized device"
+        }, status=401)
+
+    try:
+        data = json.loads(request.body)
+
+        truck_id = str(data["truck_id"]).strip()
+        latitude = float(data["latitude"])
+        longitude = float(data["longitude"])
+
+        if not truck_id or len(truck_id) > 50:
+            raise ValueError("Invalid truck ID")
+
+        if not -90 <= latitude <= 90:
+            raise ValueError("Invalid latitude")
+
+        if not -180 <= longitude <= 180:
+            raise ValueError("Invalid longitude")
+
+        satellites = data.get("satellites")
+        hdop = data.get("hdop")
+        speed = data.get("speed")
+
+        location = GPSLocation.objects.create(
+            truck_id=truck_id,
+            latitude=latitude,
+            longitude=longitude,
+            satellites=int(satellites) if satellites is not None else None,
+            hdop=float(hdop) if hdop is not None else None,
+            speed=float(speed) if speed is not None else None,
+        )
+
+        return JsonResponse({
+            "success": True,
+            "message": "GPS location saved",
+            "id": location.id,
+        }, status=201)
+
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+        return JsonResponse({
+            "success": False,
+            "error": str(error),
+        }, status=400)
+
+
+@require_http_methods(["GET"])
+def latest_gps(request):
+    location = GPSLocation.objects.order_by("-timestamp", "-id").first()
+
+    if location is None:
+        return JsonResponse({
+            "success": False,
+            "message": "No GPS data available",
+        }, status=404)
+
+    return JsonResponse({
+        "success": True,
+        "truck_id": location.truck_id,
+        "latitude": location.latitude,
+        "longitude": location.longitude,
+        "satellites": location.satellites,
+        "hdop": location.hdop,
+        "speed": location.speed,
+        "timestamp": location.timestamp.isoformat(),
+    })
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def receive_gps_status(request):
+    expected_key = settings.GPS_DEVICE_API_KEY
+    provided_key = request.headers.get("X-Device-Key", "")
+
+    if not expected_key or not secrets.compare_digest(
+        provided_key, expected_key
+    ):
+        return JsonResponse({
+            "success": False,
+            "error": "Unauthorized device"
+        }, status=401)
+
+    try:
+        data = json.loads(request.body)
+
+        truck_id = str(data["truck_id"]).strip()
+        status = str(data["status"]).strip()
+        satellites = int(data.get("satellites", 0))
+
+        if not truck_id or len(truck_id) > 50:
+            raise ValueError("Invalid truck ID")
+
+        if status not in ("waiting_for_gps_fix", "gps_fixed"):
+            raise ValueError("Invalid GPS status")
+
+        if not 0 <= satellites <= 100:
+            raise ValueError("Invalid satellite count")
+
+        heartbeat = GPSDeviceStatus.objects.create(
+            truck_id=truck_id,
+            status=status,
+            satellites=satellites,
+        )
+
+        return JsonResponse({
+            "success": True,
+            "message": "GPS heartbeat saved",
+            "id": heartbeat.id,
+        }, status=201)
+
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+        return JsonResponse({
+            "success": False,
+            "error": str(error),
+        }, status=400)
+
+
+@require_http_methods(["GET"])
+def latest_gps_status(request):
+    heartbeat = GPSDeviceStatus.objects.order_by(
+        "-timestamp", "-id"
+    ).first()
+
+    if heartbeat is None:
+        return JsonResponse({
+            "success": False,
+            "message": "No GPS heartbeat available",
+        }, status=404)
+
+    return JsonResponse({
+        "success": True,
+        "truck_id": heartbeat.truck_id,
+        "status": heartbeat.status,
+        "satellites": heartbeat.satellites,
+        "timestamp": heartbeat.timestamp.isoformat(),
+    })
+
+@csrf_exempt
+@require_POST
+def receive_gps_log(request):
+    supplied_key = request.headers.get("X-Device-Key", "")
+    expected_key = settings.GPS_DEVICE_API_KEY
+
+    if not expected_key or not secrets.compare_digest(
+        supplied_key, expected_key
+    ):
+        return JsonResponse(
+            {"success": False, "error": "Unauthorized"},
+            status=401
+        )
+
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            raise ValueError("Expected JSON object")
+
+        truck_id = data["truck_id"]
+        level = data["level"]
+        event = data["event"]
+        message = data["message"]
+        uptime_ms = data.get("uptime_ms")
+        satellites = data.get("satellites")
+
+        if (
+            not all(isinstance(v, str) and v
+                    for v in (truck_id, level, event, message))
+            or len(truck_id) > 50
+            or level not in ("INFO", "WARNING", "ERROR")
+            or len(event) > 60
+            or len(message) > 255
+            or (uptime_ms is not None and
+                (type(uptime_ms) is not int or uptime_ms < 0))
+            or (satellites is not None and
+                (type(satellites) is not int or not 0 <= satellites <= 100))
+        ):
+            raise ValueError("Invalid log fields")
+
+        log = GPSDeviceLog.objects.create(
+            truck_id=truck_id,
+            level=level,
+            event=event,
+            message=message,
+            uptime_ms=uptime_ms,
+            satellites=satellites
+        )
+
+        return JsonResponse(
+            {"success": True, "log_id": log.id},
+            status=201
+        )
+
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        return JsonResponse(
+            {"success": False, "error": "Invalid log data"},
+            status=400
+        )
+
+
+@staff_member_required
+@require_GET
+def latest_gps_logs(request):
+    logs = GPSDeviceLog.objects.all()
+
+    truck_id = request.GET.get("truck_id")
+    if truck_id:
+        logs = logs.filter(truck_id=truck_id)
+
+    results = list(
+        logs.values(
+            "truck_id",
+            "level",
+            "event",
+            "message",
+            "uptime_ms",
+            "satellites",
+            "timestamp"
+        )[:50]
+    )
+
+    return JsonResponse({
+        "success": True,
+        "count": len(results),
+        "logs": results
+    })
