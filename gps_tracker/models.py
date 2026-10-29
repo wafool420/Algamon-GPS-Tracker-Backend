@@ -1,4 +1,6 @@
+
 from django.db import models
+from django.conf import settings    
 
 
 class GPSLocation(models.Model):
@@ -13,6 +15,12 @@ class GPSLocation(models.Model):
 
     timestamp = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        ordering = ["-timestamp", "-id"]
+        indexes = [
+            models.Index(fields=["truck_id", "-timestamp"]),
+        ]
+
     def __str__(self):
         return f"{self.truck_id} - {self.timestamp}"
 
@@ -26,6 +34,7 @@ class GPSDeviceStatus(models.Model):
     def __str__(self):
         return f"{self.truck_id} - {self.status} - {self.timestamp}"
 
+
 class GPSDeviceLog(models.Model):
     truck_id = models.CharField(max_length=50, db_index=True)
     level = models.CharField(max_length=10)
@@ -37,3 +46,68 @@ class GPSDeviceLog(models.Model):
 
     class Meta:
         ordering = ["-timestamp"]
+
+    def __str__(self):
+        return f"{self.truck_id} - {self.event} - {self.timestamp}"
+
+
+class UserProfile(models.Model):
+    ROLE_CHOICES = [
+        ("user", "User"),
+        ("manager", "Manager"),
+    ]
+
+    APPROVAL_CHOICES = [
+        ("pending", "Pending"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+    ]
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="profile",
+    )
+
+    role = models.CharField(
+        max_length=10,
+        choices=ROLE_CHOICES,
+        default="user",
+    )
+
+    approval_status = models.CharField(
+        max_length=10,
+        choices=APPROVAL_CHOICES,
+        default="pending",
+    )
+
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_accounts",
+    )
+
+    approved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    def __str__(self):
+        return f"{self.user.username} - {self.role} ({self.approval_status})"
+
+class GoogleAccount(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="google_account",
+    )
+
+    google_sub = models.CharField(
+        max_length=255,
+        unique=True,
+    )
+
+    def __str__(self):
+        return self.user.username

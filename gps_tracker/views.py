@@ -1,4 +1,7 @@
 import json
+from datetime import timedelta
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 import secrets
 from django.conf import settings
@@ -10,8 +13,9 @@ from .models import GPSLocation, GPSDeviceStatus, GPSDeviceLog
 from django.contrib.admin.views.decorators import staff_member_required
 from django.views.decorators.http import require_GET, require_POST
 from django.shortcuts import render
+from .permissions import approved_user_required
 
-@staff_member_required
+@approved_user_required
 def diagnostics_page(request):
     return render(request, "gps_tracker/diagnostics.html")
 
@@ -226,7 +230,7 @@ def receive_gps_log(request):
         )
 
 
-@staff_member_required
+@approved_user_required
 @require_GET
 def latest_gps_logs(request):
     logs = GPSDeviceLog.objects.all()
@@ -252,3 +256,142 @@ def latest_gps_logs(request):
         "count": len(results),
         "logs": results
     })
+
+
+# ============================================================
+# ALGAMON GPS TRACKER - FLEET MANAGEMENT API
+# ============================================================
+
+def serialize_location(location):
+    """Convert a GPSLocation record into a JSON-compatible dictionary."""
+    return {
+        "truck_id": location.truck_id,
+        "latitude": location.latitude,
+        "longitude": location.longitude,
+        "speed": location.speed,
+        "satellites": location.satellites,
+        "hdop": location.hdop,
+        "timestamp": location.timestamp.isoformat(),
+    }
+
+
+@approved_user_required
+@require_GET
+def fleet_locations(request):
+    """Return the latest GPS location and connection status for each truck."""
+
+    now = timezone.now()
+    offline_threshold = timedelta(seconds=30)
+
+    truck_ids = (
+        GPSLocation.objects
+        .order_by()
+        .values_list("truck_id", flat=True)
+        .distinct()
+    )
+
+    trucks = []
+
+    for truck_id in truck_ids:
+        location = (
+            GPSLocation.objects
+            .filter(truck_id=truck_id)
+            .order_by("-timestamp", "-id")
+            .first()
+        )
+
+        if location is None:
+            continue
+
+        age_seconds = max(
+            0,
+            (now - location.timestamp).total_seconds()
+        )
+
+        is_online = age_seconds <= offline_threshold.total_seconds()
+
+        trucks.append({
+            **serialize_location(location),
+            "online": is_online,
+            "connection_status": "online" if is_online else "offline",
+            "last_seen_seconds": round(age_seconds),
+        })
+
+    trucks.sort(key=lambda truck: truck["truck_id"])
+
+    return JsonResponse({
+        "success": True,
+        "count": len(trucks),
+        "trucks": trucks,
+    })
+
+
+@approved_user_required
+@require_GET
+def truck_history(request):
+    """Return paginated GPS history for a selected truck."""
+
+    truck_id = request.GET.get("truck_id", "").strip()
+
+    if not truck_id or len(truck_id) > 50:
+        return JsonResponse({
+            "success": False,
+            "error": "Valid truck_id is required",
+        }, status=400)
+
+    try:
+        limit = int(request.GET.get("limit", "500"))
+        offset = int(request.GET.get("offset", "0"))
+    except ValueError:
+        return JsonResponse({
+            "success": False,
+            "error": "Invalid pagination parameters",
+        }, status=400)
+
+    if not 1 <= limit <= 1000 or offset < 0:
+        return JsonResponse({
+            "success": False,
+            "error": "limit must be 1-1000 and offset must be >= 0",
+        }, status=400)
+
+    queryset = GPSLocation.objects.filter(truck_id=truck_id)
+
+    for parameter, lookup in (
+        ("start", "timestamp__gte"),
+        ("end", "timestamp__lte"),
+    ):
+        value = request.GET.get(parameter)
+
+        if value:
+            parsed = parse_datetime(value)
+
+            if parsed is None or timezone.is_naive(parsed):
+                return JsonResponse({
+                    "success": False,
+                    "error": (
+                        f"{parameter} must be an ISO 8601 "
+                        "datetime with timezone"
+                    ),
+                }, status=400)
+
+            queryset = queryset.filter(**{lookup: parsed})
+
+    total = queryset.count()
+
+    records = list(
+        queryset.order_by("timestamp", "id")[offset:offset + limit]
+    )
+
+    return JsonResponse({
+        "success": True,
+        "truck_id": truck_id,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(records) < total,
+        "locations": [
+            serialize_location(record)
+            for record in records
+        ],
+    })
+

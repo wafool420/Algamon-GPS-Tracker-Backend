@@ -2,7 +2,7 @@
 from django.urls import path
 from . import views
 from .views import receive_gps_log, latest_gps_logs, diagnostics_page
-
+from . import auth_views
 
 urlpatterns = [
     path("gps/", views.receive_gps, name="receive_gps"),
@@ -21,4 +21,21 @@ urlpatterns = [
     path("gps/logs/", receive_gps_log),
     path("gps/logs/latest/", latest_gps_logs),
     path("gps/diagnostics/", diagnostics_page, name="diagnostics"),
+    path("gps/fleet/", views.fleet_locations, name="fleet_locations"),
+    path("gps/history/", views.truck_history, name="truck_history"),
+    path("auth/register/", auth_views.register, name="register"),
+    path("auth/login/", auth_views.login, name="login"),
+    path("auth/logout/", auth_views.logout, name="logout"),
+    path("auth/pending/", auth_views.pending_accounts, name="pending_accounts"),
+    path(
+        "auth/review/<int:user_id>/",
+        auth_views.review_account,
+        name="review_account",
+    ),
+    path("auth/google/", auth_views.google_login, name="google_login"),
+    path(
+    "auth/google/complete/",
+    auth_views.complete_google_profile,
+    name="complete_google_profile",
+),
 ]
