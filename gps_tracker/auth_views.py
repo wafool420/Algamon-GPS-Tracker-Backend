@@ -16,6 +16,7 @@ from rest_framework.exceptions import AuthenticationFailed
 import secrets
 
 from django.conf import settings
+from django.core import signing
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 
@@ -27,6 +28,16 @@ from django.db import IntegrityError, transaction
 
 
 User = get_user_model()
+
+REJECTED_DELETE_SALT = "algamon-rejected-delete-v1"
+
+def rejected_delete_token(user):
+    """Short-lived signed proof of a successful rejected-account login."""
+    return signing.dumps(
+        {"user_id": user.pk, "password_hash": user.password},
+        salt=REJECTED_DELETE_SALT,
+    )
+
 
 
 def authenticated_user(request):
@@ -161,11 +172,14 @@ def login(request):
 
         if profile is None or profile.approval_status != "approved":
             status = profile.approval_status if profile else "pending"
-            return JsonResponse({
+            payload = {
                 "success": False,
                 "error": "Account is not approved",
                 "approval_status": status,
-            }, status=403)
+            }
+            if status == "rejected":
+                payload["deletion_token"] = rejected_delete_token(user)
+            return JsonResponse(payload, status=403)
 
     token, _ = Token.objects.get_or_create(user=user)
 
@@ -371,13 +385,15 @@ def google_login(request):
     if not user.is_superuser and (
         profile is None or profile.approval_status != "approved"
     ):
-        return JsonResponse({
+        status = profile.approval_status if profile else "pending"
+        payload = {
             "success": False,
             "error": "Account awaiting approval",
-            "approval_status": (
-                profile.approval_status if profile else "pending"
-            ),
-        }, status=403)
+            "approval_status": status,
+        }
+        if status == "rejected":
+            payload["deletion_token"] = rejected_delete_token(user)
+        return JsonResponse(payload, status=403)
 
     token, _ = Token.objects.get_or_create(user=user)
 
@@ -480,37 +496,29 @@ def complete_google_profile(request):
 @csrf_exempt
 @require_POST
 def delete_rejected_account(request):
-    """Delete only a rejected account after fresh password or Google verification."""
+    """Delete a rejected Algamon user using a short-lived login proof."""
     try:
         data = json.loads(request.body)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not isinstance(data.get("deletion_token"), str):
             raise ValueError()
-    except (ValueError, TypeError, json.JSONDecodeError):
-        return JsonResponse({"success": False, "error": "Invalid request"}, status=400)
-
-    user = None
-    if data.get("id_token"):
-        try:
-            claims = verify_google_token(data["id_token"])
-        except (ValueError, TypeError, KeyError):
-            return JsonResponse({"success": False, "error": "Invalid Google authentication"}, status=401)
-        linked = GoogleAccount.objects.select_related("user").filter(google_sub=claims["sub"]).first()
-        if linked:
-            user = linked.user
-    else:
-        username = data.get("username")
-        password = data.get("password")
-        if not isinstance(username, str) or not isinstance(password, str):
-            return JsonResponse({"success": False, "error": "Invalid credentials"}, status=401)
-        user = authenticate(request, username=username, password=password)
-
-    if user is None:
-        return JsonResponse({"success": False, "error": "Unable to verify account ownership"}, status=401)
+        payload = signing.loads(
+            data["deletion_token"], salt=REJECTED_DELETE_SALT, max_age=300
+        )
+        user_id = payload["user_id"]
+        password_hash = payload["password_hash"]
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError, signing.BadSignature):
+        return JsonResponse({
+            "success": False,
+            "error": "Verification expired or invalid. Return to login and sign in again.",
+        }, status=401)
 
     with transaction.atomic():
+        user = User.objects.select_for_update().filter(pk=user_id).first()
+        if user is None or user.password != password_hash or user.is_superuser:
+            return JsonResponse({"success": False, "error": "Account not eligible for deletion"}, status=403)
         profile = UserProfile.objects.select_for_update().filter(user=user).first()
-        if user.is_superuser or profile is None or profile.approval_status != "rejected":
-            return JsonResponse({"success": False, "error": "Only rejected accounts may be deleted here"}, status=403)
-        user.delete()
+        if profile is None or profile.approval_status != "rejected":
+            return JsonResponse({"success": False, "error": "Only rejected accounts can be deleted"}, status=403)
+        user.delete()  # Cascades to Algamon profile and linked GoogleAccount only.
 
-    return JsonResponse({"success": True, "message": "Account deleted"})
+    return JsonResponse({"success": True, "message": "Algamon account deleted"})
