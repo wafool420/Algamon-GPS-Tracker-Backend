@@ -475,3 +475,42 @@ def complete_google_profile(request):
         "approval_status": "pending",
     }, status=201)
 
+
+
+@csrf_exempt
+@require_POST
+def delete_rejected_account(request):
+    """Delete only a rejected account after fresh password or Google verification."""
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            raise ValueError()
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return JsonResponse({"success": False, "error": "Invalid request"}, status=400)
+
+    user = None
+    if data.get("id_token"):
+        try:
+            claims = verify_google_token(data["id_token"])
+        except (ValueError, TypeError, KeyError):
+            return JsonResponse({"success": False, "error": "Invalid Google authentication"}, status=401)
+        linked = GoogleAccount.objects.select_related("user").filter(google_sub=claims["sub"]).first()
+        if linked:
+            user = linked.user
+    else:
+        username = data.get("username")
+        password = data.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            return JsonResponse({"success": False, "error": "Invalid credentials"}, status=401)
+        user = authenticate(request, username=username, password=password)
+
+    if user is None:
+        return JsonResponse({"success": False, "error": "Unable to verify account ownership"}, status=401)
+
+    with transaction.atomic():
+        profile = UserProfile.objects.select_for_update().filter(user=user).first()
+        if user.is_superuser or profile is None or profile.approval_status != "rejected":
+            return JsonResponse({"success": False, "error": "Only rejected accounts may be deleted here"}, status=403)
+        user.delete()
+
+    return JsonResponse({"success": True, "message": "Account deleted"})
