@@ -8,6 +8,7 @@ from . import auth_views
 urlpatterns = [
     path("trucks/", fuel_views.trucks, name="trucks"),
     path("fuel/", fuel_views.fuel_entries, name="fuel_entries"),
+    path("fuel/<int:entry_id>/receipt/", fuel_views.fuel_receipt, name="fuel_receipt"),
     path("auth/delete-rejected/", auth_views.delete_rejected_account, name="delete_rejected_account"),
     path("gps/", views.receive_gps, name="receive_gps"),
     path("gps/latest/", views.latest_gps, name="latest_gps"),

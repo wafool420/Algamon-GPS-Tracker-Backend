@@ -1,3 +1,56 @@
+import json
+from django.contrib.auth import get_user_model
 from django.test import TestCase
+from rest_framework.authtoken.models import Token
+from .models import Truck, FuelEntry, UserProfile
 
-# Create your tests here.
+
+class SharedFleetTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.manager = User.objects.create_user(username="manager_test", password="testpass123")
+        self.driver = User.objects.create_user(username="driver_test", password="testpass123")
+        UserProfile.objects.create(user=self.manager, role="manager", approval_status="approved")
+        UserProfile.objects.create(user=self.driver, role="user", approval_status="approved")
+        self.manager_token = Token.objects.create(user=self.manager)
+        self.driver_token = Token.objects.create(user=self.driver)
+
+    def auth(self, token):
+        return {"HTTP_AUTHORIZATION": "Token " + token.key}
+
+    def test_driver_can_see_all_trucks_and_log_fuel(self):
+        created = self.client.post("/api/trucks/", data=json.dumps({
+            "truck_id": "TRUCK-002", "name": "Shared truck",
+            "tank_capacity_liters": 60,
+        }), content_type="application/json", **self.auth(self.manager_token))
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertIsNone(created.json()["truck"]["estimated_range_km"])
+        listed = self.client.get("/api/trucks/", **self.auth(self.driver_token))
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.json()["trucks"]), 1)
+        entry = self.client.post("/api/fuel/", data=json.dumps({
+            "truck_id": "TRUCK-002", "liters": 15, "total_cost": 900
+        }), content_type="application/json", **self.auth(self.driver_token))
+        self.assertEqual(entry.status_code, 201, entry.content)
+        self.assertEqual(FuelEntry.objects.get().driver, self.driver)
+        history = self.client.get("/api/fuel/?truck_id=TRUCK-002", **self.auth(self.driver_token))
+        self.assertEqual(len(history.json()["entries"]), 1)
+
+    def test_driver_cannot_register_truck(self):
+        response = self.client.post("/api/trucks/", data=json.dumps({
+            "truck_id": "NOPE", "tank_capacity_liters": 50
+        }), content_type="application/json", **self.auth(self.driver_token))
+        self.assertEqual(response.status_code, 403)
+
+    def test_unauthenticated_access_denied(self):
+        self.assertEqual(self.client.get("/api/trucks/").status_code, 401)
+        self.assertEqual(self.client.get("/api/fuel/").status_code, 401)
+
+    def test_fuel_entry_does_not_fake_current_fuel(self):
+        Truck.objects.create(truck_id="T1", tank_capacity_liters=50,
+                             estimated_fuel_liters=40)
+        response = self.client.post("/api/fuel/", data=json.dumps({
+            "truck_id": "T1", "liters": 20, "total_cost": 1000
+        }), content_type="application/json", **self.auth(self.driver_token))
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(Truck.objects.get(truck_id="T1").estimated_fuel_liters)
