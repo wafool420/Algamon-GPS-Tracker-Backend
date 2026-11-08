@@ -111,3 +111,29 @@ class GoogleAccount(models.Model):
 
     def __str__(self):
         return self.user.username
+
+class Truck(models.Model):
+    truck_id = models.CharField(max_length=50, unique=True)
+    plate_number = models.CharField(max_length=30, blank=True)
+    name = models.CharField(max_length=100, blank=True)
+    tank_capacity_liters = models.DecimalField(max_digits=8, decimal_places=2)
+    fuel_efficiency_km_per_liter = models.DecimalField(max_digits=7, decimal_places=3)
+    estimated_fuel_liters = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    assigned_driver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="assigned_trucks")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.truck_id
+
+
+class FuelEntry(models.Model):
+    truck = models.ForeignKey(Truck, on_delete=models.PROTECT, related_name="fuel_entries")
+    driver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="fuel_entries")
+    liters = models.DecimalField(max_digits=8, decimal_places=2)
+    total_cost = models.DecimalField(max_digits=12, decimal_places=2)
+    odometer_km = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    receipt = models.ImageField(upload_to="fuel_receipts/%Y/%m/", null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
