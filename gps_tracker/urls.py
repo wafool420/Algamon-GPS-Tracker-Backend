@@ -1,3 +1,4 @@
+from . import vehicle_views
 from . import gps_device_views
 from . import fuel_views
 
@@ -7,6 +8,12 @@ from .views import receive_gps_log, latest_gps_logs, diagnostics_page
 from . import auth_views
 
 urlpatterns = [
+    path("vehicles/available/", vehicle_views.available, name="vehicle_available"),
+    path("vehicles/my-assignment/", vehicle_views.my_assignment, name="vehicle_my_assignment"),
+    path("vehicles/claim/", vehicle_views.claim, name="vehicle_claim"),
+    path("vehicles/finish/", vehicle_views.finish, name="vehicle_finish"),
+    path("vehicles/history/", vehicle_views.history, name="vehicle_history"),
+    path("vehicles/status/", vehicle_views.status, name="vehicle_status"),
     path("gps/devices/", gps_device_views.devices, name="gps_devices"),
     path("gps/devices/link/", gps_device_views.link_device, name="gps_link_device"),
     path("gps/devices/unlink/", gps_device_views.unlink_device, name="gps_unlink_device"),

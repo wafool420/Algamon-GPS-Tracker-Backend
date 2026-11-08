@@ -146,3 +146,21 @@ class GPSDevice(models.Model):
 
     def __str__(self):
         return self.device_id
+
+
+class VehicleAssignment(models.Model):
+    """Historical employee usage; a NULL finished_at means the claim is active."""
+    truck = models.ForeignKey(Truck, on_delete=models.PROTECT, related_name="assignments")
+    employee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_assignments")
+    claimed_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-claimed_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["truck"], condition=models.Q(finished_at__isnull=True), name="one_active_assignment_per_truck"),
+            models.UniqueConstraint(fields=["employee"], condition=models.Q(finished_at__isnull=True), name="one_active_assignment_per_employee"),
+        ]
+
+    def __str__(self):
+        return f"{self.truck.truck_id} / {self.employee.username}"

@@ -331,3 +331,41 @@ class GPSLinkTests(FleetTestSetup, TestCase):
 
         response = self.client.get("/api/gps/fleet/")
         self.assertEqual(response.status_code, 401)
+
+
+class VehicleAssignmentTests(FleetTestSetup, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.truck = Truck.objects.create(truck_id="TRUCK-001", name="Truck One", tank_capacity_liters=60)
+        self.other = Truck.objects.create(truck_id="TRUCK-002", name="Truck Two", tank_capacity_liters=60)
+
+    def post_json(self, path, data, token=None):
+        return self.client.post(path, data=json.dumps(data), content_type="application/json", **self.auth(token or self.driver_token))
+
+    def test_claim_finish_and_history(self):
+        self.assertEqual(len(self.client.get("/api/vehicles/available/", **self.auth(self.driver_token)).json()["trucks"]), 2)
+        r = self.post_json("/api/vehicles/claim/", {"truck_id": "TRUCK-001"})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["assignment"]["status"], "in_use")
+        self.assertEqual(self.client.get("/api/vehicles/my-assignment/", **self.auth(self.driver_token)).json()["assignment"]["truck_id"], "TRUCK-001")
+        self.assertEqual(len(self.client.get("/api/vehicles/available/", **self.auth(self.driver_token)).json()["trucks"]), 1)
+        self.assertEqual(self.post_json("/api/vehicles/claim/", {"truck_id": "TRUCK-002"}).status_code, 409)
+        self.assertEqual(self.post_json("/api/vehicles/claim/", {"truck_id": "TRUCK-001"}, self.manager_token).status_code, 409)
+        r = self.post_json("/api/vehicles/finish/", {})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertIsNotNone(r.json()["assignment"]["finished_at"])
+        self.assertIsNone(self.client.get("/api/vehicles/my-assignment/", **self.auth(self.driver_token)).json()["assignment"])
+        self.assertEqual(len(self.client.get("/api/vehicles/available/", **self.auth(self.driver_token)).json()["trucks"]), 2)
+        self.assertEqual(len(self.client.get("/api/vehicles/history/", **self.auth(self.driver_token)).json()["assignments"]), 1)
+
+    def test_auth_and_input(self):
+        self.assertEqual(self.client.get("/api/vehicles/available/").status_code, 401)
+        self.assertEqual(self.post_json("/api/vehicles/claim/", {}).status_code, 400)
+        self.assertEqual(self.post_json("/api/vehicles/claim/", {"truck_id": "MISSING"}).status_code, 404)
+        self.assertEqual(self.post_json("/api/vehicles/finish/", {}).status_code, 404)
+
+    def test_manager_sees_all_history_driver_sees_own(self):
+        self.post_json("/api/vehicles/claim/", {"truck_id": "TRUCK-001"})
+        self.assertEqual(len(self.client.get("/api/vehicles/history/", **self.auth(self.manager_token)).json()["assignments"]), 1)
+        self.assertEqual(len(self.client.get("/api/vehicles/history/", **self.auth(self.driver_token)).json()["assignments"]), 1)
+        self.assertEqual(len(self.client.get("/api/vehicles/status/", **self.auth(self.manager_token)).json()["assignments"]), 1)
