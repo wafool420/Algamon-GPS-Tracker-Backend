@@ -1,6 +1,10 @@
 
 import json
 
+from io import BytesIO
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.authtoken.models import Token
@@ -52,7 +56,42 @@ class FleetTestSetup:
         }
 
 
+
 class SharedFleetTests(FleetTestSetup, TestCase):
+
+    def make_receipt(self):
+        buffer = BytesIO()
+        Image.new("RGB", (10, 10), "white").save(
+            buffer, format="JPEG"
+        )
+        return SimpleUploadedFile(
+            "receipt.jpg",
+            buffer.getvalue(),
+            content_type="image/jpeg",
+        )
+
+    def log_fuel(self, truck_id, token, receipt=True):
+        data = {
+            "truck_id": truck_id,
+            "liters": "10",
+            "total_cost": "600",
+        }
+        if receipt:
+            data["receipt"] = self.make_receipt()
+
+        return self.client.post(
+            "/api/fuel/",
+            data=data,
+            **self.auth(token),
+        )
+
+    def claim_truck(self, truck_id, token=None):
+        return self.client.post(
+            "/api/vehicles/claim/",
+            data=json.dumps({"truck_id": truck_id}),
+            content_type="application/json",
+            **self.auth(token or self.driver_token),
+        )
 
     def test_driver_can_see_all_trucks_and_log_fuel(self):
         created = self.client.post(
@@ -63,130 +102,129 @@ class SharedFleetTests(FleetTestSetup, TestCase):
                 "tank_capacity_liters": 60,
             }),
             content_type="application/json",
-            **self.auth(self.manager_token)
+            **self.auth(self.manager_token),
         )
-
-        self.assertEqual(
-            created.status_code, 201, created.content
-        )
-
+        self.assertEqual(created.status_code, 201, created.content)
         self.assertIsNone(
             created.json()["truck"]["estimated_range_km"]
         )
 
         listed = self.client.get(
             "/api/trucks/",
-            **self.auth(self.driver_token)
+            **self.auth(self.driver_token),
         )
-
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(len(listed.json()["trucks"]), 1)
 
-        # Fuel logging requires claiming the vehicle first.
-        claim = self.client.post(
-            "/api/vehicles/claim/",
-            data=json.dumps({"truck_id": "TRUCK-002"}),
-            content_type="application/json",
-            **self.auth(self.driver_token)
-        )
+        claim = self.claim_truck("TRUCK-002")
         self.assertEqual(claim.status_code, 201, claim.content)
 
-        entry = self.client.post(
-            "/api/fuel/",
-            data=json.dumps({
-                "truck_id": "TRUCK-002",
-                "liters": 15,
-                "total_cost": 900
-            }),
-            content_type="application/json",
-            **self.auth(self.driver_token)
-        )
+        entry = self.log_fuel("TRUCK-002", self.driver_token)
+        self.assertEqual(entry.status_code, 201, entry.content)
 
-        self.assertEqual(
-            entry.status_code, 201, entry.content
-        )
-
-        self.assertEqual(
-            FuelEntry.objects.get().driver,
-            self.driver
-        )
+        saved = FuelEntry.objects.get()
+        self.assertEqual(saved.driver, self.driver)
+        self.assertTrue(saved.receipt)
 
         history = self.client.get(
             "/api/fuel/?truck_id=TRUCK-002",
-            **self.auth(self.driver_token)
+            **self.auth(self.driver_token),
         )
-
-        self.assertEqual(
-            len(history.json()["entries"]), 1
-        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.json()["entries"]), 1)
 
     def test_fuel_requires_active_assignment(self):
-        Truck.objects.create(truck_id="T1", tank_capacity_liters=50)
-        Truck.objects.create(truck_id="T2", tank_capacity_liters=50)
+        Truck.objects.create(
+            truck_id="T1", tank_capacity_liters=50
+        )
+        Truck.objects.create(
+            truck_id="T2", tank_capacity_liters=50
+        )
 
-        def log_fuel(truck_id, token):
-            return self.client.post(
-                "/api/fuel/",
-                data=json.dumps({
-                    "truck_id": truck_id,
-                    "liters": 10,
-                    "total_cost": 600,
-                }),
-                content_type="application/json",
-                **self.auth(token)
-            )
-
-        # No assignment: cannot log fuel.
-        self.assertEqual(log_fuel("T1", self.driver_token).status_code, 403)
+        # No assignment.
+        response = self.log_fuel("T1", self.driver_token)
+        self.assertEqual(response.status_code, 403, response.content)
         self.assertEqual(FuelEntry.objects.count(), 0)
 
-        claim = self.client.post(
-            "/api/vehicles/claim/",
-            data=json.dumps({"truck_id": "T1"}),
-            content_type="application/json",
-            **self.auth(self.driver_token)
-        )
+        claim = self.claim_truck("T1")
         self.assertEqual(claim.status_code, 201, claim.content)
 
-        # Claiming T1 does not grant access to T2.
-        self.assertEqual(log_fuel("T2", self.driver_token).status_code, 403)
-        # Even a manager needs their own assignment to submit fuel.
-        self.assertEqual(log_fuel("T1", self.manager_token).status_code, 403)
-        self.assertEqual(log_fuel("T1", self.driver_token).status_code, 201)
+        # Cannot log fuel for a different truck.
+        response = self.log_fuel("T2", self.driver_token)
+        self.assertEqual(response.status_code, 403, response.content)
+
+        # Manager cannot log fuel for the driver's truck.
+        response = self.log_fuel("T1", self.manager_token)
+        self.assertEqual(response.status_code, 403, response.content)
+
+        # Assigned driver can log fuel.
+        response = self.log_fuel("T1", self.driver_token)
+        self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(FuelEntry.objects.count(), 1)
 
         finished = self.client.post(
             "/api/vehicles/finish/",
             data=json.dumps({}),
             content_type="application/json",
-            **self.auth(self.driver_token)
+            **self.auth(self.driver_token),
         )
         self.assertEqual(finished.status_code, 200, finished.content)
-        self.assertEqual(log_fuel("T1", self.driver_token).status_code, 403)
+
+        # Cannot log fuel after finishing.
+        response = self.log_fuel("T1", self.driver_token)
+        self.assertEqual(response.status_code, 403, response.content)
         self.assertEqual(FuelEntry.objects.count(), 1)
 
     def test_fuel_receipt_requires_active_assignment(self):
-        from django.core.files.uploadedfile import SimpleUploadedFile
-
-        Truck.objects.create(truck_id="T1", tank_capacity_liters=50)
-        # A multipart submission must obey the same restriction as JSON.
-        from io import BytesIO
-        from PIL import Image
-
-        image_bytes = BytesIO()
-        Image.new("RGB", (2, 2), "white").save(image_bytes, format="PNG")
-        receipt = SimpleUploadedFile(
-            "receipt.png", image_bytes.getvalue(), content_type="image/png"
+        Truck.objects.create(
+            truck_id="T1", tank_capacity_liters=50
         )
+
+        response = self.log_fuel("T1", self.driver_token)
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertEqual(FuelEntry.objects.count(), 0)
+
+    def test_fuel_receipt_is_mandatory(self):
+        Truck.objects.create(
+            truck_id="T1", tank_capacity_liters=50
+        )
+
+        claim = self.claim_truck("T1")
+        self.assertEqual(claim.status_code, 201, claim.content)
+
+        response = self.log_fuel(
+            "T1", self.driver_token, receipt=False
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("receipt", response.json()["error"].lower())
+        self.assertEqual(FuelEntry.objects.count(), 0)
+
+    def test_invalid_receipt_rejected(self):
+        Truck.objects.create(
+            truck_id="T1", tank_capacity_liters=50
+        )
+
+        claim = self.claim_truck("T1")
+        self.assertEqual(claim.status_code, 201, claim.content)
+
+        fake_receipt = SimpleUploadedFile(
+            "fake.jpg",
+            b"this is not a real image",
+            content_type="image/jpeg",
+        )
+
         response = self.client.post(
             "/api/fuel/",
             data={
-                "truck_id": "T1", "liters": "10", "total_cost": "600",
-                "receipt": receipt,
+                "truck_id": "T1",
+                "liters": "10",
+                "total_cost": "600",
+                "receipt": fake_receipt,
             },
-            **self.auth(self.driver_token)
+            **self.auth(self.driver_token),
         )
-        self.assertEqual(response.status_code, 403, response.content)
+
+        self.assertEqual(response.status_code, 400, response.content)
         self.assertEqual(FuelEntry.objects.count(), 0)
 
     def test_driver_cannot_register_truck(self):
@@ -194,52 +232,33 @@ class SharedFleetTests(FleetTestSetup, TestCase):
             "/api/trucks/",
             data=json.dumps({
                 "truck_id": "NOPE",
-                "tank_capacity_liters": 50
+                "tank_capacity_liters": 50,
             }),
             content_type="application/json",
-            **self.auth(self.driver_token)
+            **self.auth(self.driver_token),
         )
-
         self.assertEqual(response.status_code, 403)
 
     def test_unauthenticated_access_denied(self):
         self.assertEqual(
-            self.client.get("/api/trucks/").status_code,
-            401
+            self.client.get("/api/trucks/").status_code, 401
         )
-
         self.assertEqual(
-            self.client.get("/api/fuel/").status_code,
-            401
+            self.client.get("/api/fuel/").status_code, 401
         )
 
     def test_fuel_entry_does_not_fake_current_fuel(self):
         Truck.objects.create(
             truck_id="T1",
             tank_capacity_liters=50,
-            estimated_fuel_liters=40
+            estimated_fuel_liters=40,
         )
 
-        claim = self.client.post(
-            "/api/vehicles/claim/",
-            data=json.dumps({"truck_id": "T1"}),
-            content_type="application/json",
-            **self.auth(self.driver_token)
-        )
+        claim = self.claim_truck("T1")
         self.assertEqual(claim.status_code, 201, claim.content)
 
-        response = self.client.post(
-            "/api/fuel/",
-            data=json.dumps({
-                "truck_id": "T1",
-                "liters": 20,
-                "total_cost": 1000
-            }),
-            content_type="application/json",
-            **self.auth(self.driver_token)
-        )
-
-        self.assertEqual(response.status_code, 201)
+        response = self.log_fuel("T1", self.driver_token)
+        self.assertEqual(response.status_code, 201, response.content)
 
         self.assertIsNone(
             Truck.objects.get(
