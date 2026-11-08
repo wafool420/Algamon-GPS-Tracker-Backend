@@ -31,6 +31,8 @@ def truck_json(truck):
         "estimated_fuel_liters": str(fuel) if fuel is not None else None,
         "fuel_efficiency_km_per_liter": str(efficiency) if efficiency and efficiency > 0 else None,
         "estimated_range_km": str(range_km.quantize(Decimal('0.01'))) if range_km is not None else None,
+        "gps_linked": hasattr(truck, "gps_device"),
+        "gps_device_id": truck.gps_device.device_id if hasattr(truck, "gps_device") else None,
     }
 
 
@@ -41,7 +43,7 @@ def trucks(request):
     if not user:
         return JsonResponse({"success": False, "error": "Unauthorized"}, status=401)
     if request.method == "GET":
-        return JsonResponse({"success": True, "trucks": [truck_json(t) for t in Truck.objects.order_by("truck_id")]})
+        return JsonResponse({"success": True, "trucks": [truck_json(t) for t in Truck.objects.select_related("gps_device").order_by("truck_id")]})
     if not is_manager(user):
         return JsonResponse({"success": False, "error": "Manager access required"}, status=403)
     try:

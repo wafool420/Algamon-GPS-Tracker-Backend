@@ -1,3 +1,4 @@
+from . import gps_device_views
 from . import fuel_views
 
 from django.urls import path
@@ -6,6 +7,9 @@ from .views import receive_gps_log, latest_gps_logs, diagnostics_page
 from . import auth_views
 
 urlpatterns = [
+    path("gps/devices/", gps_device_views.devices, name="gps_devices"),
+    path("gps/devices/link/", gps_device_views.link_device, name="gps_link_device"),
+    path("gps/devices/unlink/", gps_device_views.unlink_device, name="gps_unlink_device"),
     path("trucks/", fuel_views.trucks, name="trucks"),
     path("fuel/", fuel_views.fuel_entries, name="fuel_entries"),
     path("fuel/<int:entry_id>/receipt/", fuel_views.fuel_receipt, name="fuel_receipt"),

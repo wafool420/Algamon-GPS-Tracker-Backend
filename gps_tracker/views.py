@@ -4,6 +4,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 import secrets
+import hashlib
+from .models import GPSDevice
 from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -15,6 +17,18 @@ from django.views.decorators.http import require_GET, require_POST
 from django.shortcuts import render
 from .permissions import approved_user_required
 
+def authenticated_device(request, truck_id):
+    """Require a device-specific secret, and ensure it is linked to this truck."""
+    device_id = request.headers.get("X-Device-ID", "")
+    key = request.headers.get("X-Device-Key", "")
+    if not device_id or not key:
+        return False
+    device = GPSDevice.objects.select_related("truck").filter(device_id=device_id).first()
+    if device is None or device.truck is None or device.truck.truck_id != truck_id:
+        return False
+    return secrets.compare_digest(device.api_key_hash, hashlib.sha256(key.encode()).hexdigest())
+
+
 @approved_user_required
 def diagnostics_page(request):
     return render(request, "gps_tracker/diagnostics.html")
@@ -25,17 +39,6 @@ def diagnostics_page(request):
 @require_http_methods(["POST"])
 def receive_gps(request):
 
-    expected_key = settings.GPS_DEVICE_API_KEY
-    provided_key = request.headers.get("X-Device-Key", "")
-
-    if not expected_key or not secrets.compare_digest(
-        provided_key, expected_key
-    ):
-        return JsonResponse({
-            "success": False,
-            "error": "Unauthorized device"
-        }, status=401)
-
     try:
         data = json.loads(request.body)
 
@@ -45,6 +48,8 @@ def receive_gps(request):
 
         if not truck_id or len(truck_id) > 50:
             raise ValueError("Invalid truck ID")
+        if not authenticated_device(request, truck_id):
+            return JsonResponse({"success": False, "error": "Unauthorized or unlinked GPS device"}, status=401)
 
         if not -90 <= latitude <= 90:
             raise ValueError("Invalid latitude")
@@ -78,9 +83,10 @@ def receive_gps(request):
         }, status=400)
 
 
+@approved_user_required
 @require_http_methods(["GET"])
 def latest_gps(request):
-    location = GPSLocation.objects.order_by("-timestamp", "-id").first()
+    location = GPSLocation.objects.filter(truck_id__in=GPSDevice.objects.filter(truck__isnull=False).values("truck__truck_id")).order_by("-timestamp", "-id").first()
 
     if location is None:
         return JsonResponse({
@@ -103,17 +109,6 @@ def latest_gps(request):
 @csrf_exempt
 @require_http_methods(["POST"])
 def receive_gps_status(request):
-    expected_key = settings.GPS_DEVICE_API_KEY
-    provided_key = request.headers.get("X-Device-Key", "")
-
-    if not expected_key or not secrets.compare_digest(
-        provided_key, expected_key
-    ):
-        return JsonResponse({
-            "success": False,
-            "error": "Unauthorized device"
-        }, status=401)
-
     try:
         data = json.loads(request.body)
 
@@ -123,6 +118,8 @@ def receive_gps_status(request):
 
         if not truck_id or len(truck_id) > 50:
             raise ValueError("Invalid truck ID")
+        if not authenticated_device(request, truck_id):
+            return JsonResponse({"success": False, "error": "Unauthorized or unlinked GPS device"}, status=401)
 
         if status not in ("waiting_for_gps_fix", "gps_fixed"):
             raise ValueError("Invalid GPS status")
@@ -149,6 +146,7 @@ def receive_gps_status(request):
         }, status=400)
 
 
+@approved_user_required
 @require_http_methods(["GET"])
 def latest_gps_status(request):
     heartbeat = GPSDeviceStatus.objects.order_by(
@@ -172,23 +170,14 @@ def latest_gps_status(request):
 @csrf_exempt
 @require_POST
 def receive_gps_log(request):
-    supplied_key = request.headers.get("X-Device-Key", "")
-    expected_key = settings.GPS_DEVICE_API_KEY
-
-    if not expected_key or not secrets.compare_digest(
-        supplied_key, expected_key
-    ):
-        return JsonResponse(
-            {"success": False, "error": "Unauthorized"},
-            status=401
-        )
-
     try:
         data = json.loads(request.body)
         if not isinstance(data, dict):
             raise ValueError("Expected JSON object")
 
         truck_id = data["truck_id"]
+        if not isinstance(truck_id, str) or not authenticated_device(request, truck_id):
+            return JsonResponse({"success": False, "error": "Unauthorized or unlinked GPS device"}, status=401)
         level = data["level"]
         event = data["event"]
         message = data["message"]
@@ -283,35 +272,18 @@ def fleet_locations(request):
     now = timezone.now()
     offline_threshold = timedelta(seconds=30)
 
-    truck_ids = (
-        GPSLocation.objects
-        .order_by()
-        .values_list("truck_id", flat=True)
-        .distinct()
-    )
-
     trucks = []
-
-    for truck_id in truck_ids:
-        location = (
-            GPSLocation.objects
-            .filter(truck_id=truck_id)
-            .order_by("-timestamp", "-id")
-            .first()
-        )
-
+    for device in GPSDevice.objects.select_related("truck").filter(truck__isnull=False):
+        truck = device.truck
+        location = GPSLocation.objects.filter(truck_id=truck.truck_id).order_by("-timestamp", "-id").first()
         if location is None:
             continue
-
-        age_seconds = max(
-            0,
-            (now - location.timestamp).total_seconds()
-        )
-
+        age_seconds = max(0, (now - location.timestamp).total_seconds())
         is_online = age_seconds <= offline_threshold.total_seconds()
-
         trucks.append({
             **serialize_location(location),
+            "name": truck.name, "plate_number": truck.plate_number,
+            "device_id": device.device_id, "gps_linked": True,
             "online": is_online,
             "connection_status": "online" if is_online else "offline",
             "last_seen_seconds": round(age_seconds),
@@ -338,6 +310,9 @@ def truck_history(request):
             "success": False,
             "error": "Valid truck_id is required",
         }, status=400)
+
+    if not GPSDevice.objects.filter(truck__truck_id=truck_id).exists():
+        return JsonResponse({"success": False, "error": "Truck has no linked GPS device"}, status=404)
 
     try:
         limit = int(request.GET.get("limit", "500"))

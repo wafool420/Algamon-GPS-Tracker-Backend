@@ -135,3 +135,14 @@ class FuelEntry(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-id"]
+
+
+class GPSDevice(models.Model):
+    """One installed tracker per truck; registration is independent of truck creation."""
+    device_id = models.CharField(max_length=80, unique=True)
+    truck = models.OneToOneField(Truck, on_delete=models.SET_NULL, null=True, blank=True, related_name="gps_device")
+    api_key_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.device_id
