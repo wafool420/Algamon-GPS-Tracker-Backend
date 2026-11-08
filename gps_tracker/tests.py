@@ -82,6 +82,15 @@ class SharedFleetTests(FleetTestSetup, TestCase):
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(len(listed.json()["trucks"]), 1)
 
+        # Fuel logging requires claiming the vehicle first.
+        claim = self.client.post(
+            "/api/vehicles/claim/",
+            data=json.dumps({"truck_id": "TRUCK-002"}),
+            content_type="application/json",
+            **self.auth(self.driver_token)
+        )
+        self.assertEqual(claim.status_code, 201, claim.content)
+
         entry = self.client.post(
             "/api/fuel/",
             data=json.dumps({
@@ -110,6 +119,75 @@ class SharedFleetTests(FleetTestSetup, TestCase):
         self.assertEqual(
             len(history.json()["entries"]), 1
         )
+
+    def test_fuel_requires_active_assignment(self):
+        Truck.objects.create(truck_id="T1", tank_capacity_liters=50)
+        Truck.objects.create(truck_id="T2", tank_capacity_liters=50)
+
+        def log_fuel(truck_id, token):
+            return self.client.post(
+                "/api/fuel/",
+                data=json.dumps({
+                    "truck_id": truck_id,
+                    "liters": 10,
+                    "total_cost": 600,
+                }),
+                content_type="application/json",
+                **self.auth(token)
+            )
+
+        # No assignment: cannot log fuel.
+        self.assertEqual(log_fuel("T1", self.driver_token).status_code, 403)
+        self.assertEqual(FuelEntry.objects.count(), 0)
+
+        claim = self.client.post(
+            "/api/vehicles/claim/",
+            data=json.dumps({"truck_id": "T1"}),
+            content_type="application/json",
+            **self.auth(self.driver_token)
+        )
+        self.assertEqual(claim.status_code, 201, claim.content)
+
+        # Claiming T1 does not grant access to T2.
+        self.assertEqual(log_fuel("T2", self.driver_token).status_code, 403)
+        # Even a manager needs their own assignment to submit fuel.
+        self.assertEqual(log_fuel("T1", self.manager_token).status_code, 403)
+        self.assertEqual(log_fuel("T1", self.driver_token).status_code, 201)
+        self.assertEqual(FuelEntry.objects.count(), 1)
+
+        finished = self.client.post(
+            "/api/vehicles/finish/",
+            data=json.dumps({}),
+            content_type="application/json",
+            **self.auth(self.driver_token)
+        )
+        self.assertEqual(finished.status_code, 200, finished.content)
+        self.assertEqual(log_fuel("T1", self.driver_token).status_code, 403)
+        self.assertEqual(FuelEntry.objects.count(), 1)
+
+    def test_fuel_receipt_requires_active_assignment(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        Truck.objects.create(truck_id="T1", tank_capacity_liters=50)
+        # A multipart submission must obey the same restriction as JSON.
+        from io import BytesIO
+        from PIL import Image
+
+        image_bytes = BytesIO()
+        Image.new("RGB", (2, 2), "white").save(image_bytes, format="PNG")
+        receipt = SimpleUploadedFile(
+            "receipt.png", image_bytes.getvalue(), content_type="image/png"
+        )
+        response = self.client.post(
+            "/api/fuel/",
+            data={
+                "truck_id": "T1", "liters": "10", "total_cost": "600",
+                "receipt": receipt,
+            },
+            **self.auth(self.driver_token)
+        )
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertEqual(FuelEntry.objects.count(), 0)
 
     def test_driver_cannot_register_truck(self):
         response = self.client.post(
@@ -141,6 +219,14 @@ class SharedFleetTests(FleetTestSetup, TestCase):
             tank_capacity_liters=50,
             estimated_fuel_liters=40
         )
+
+        claim = self.client.post(
+            "/api/vehicles/claim/",
+            data=json.dumps({"truck_id": "T1"}),
+            content_type="application/json",
+            **self.auth(self.driver_token)
+        )
+        self.assertEqual(claim.status_code, 201, claim.content)
 
         response = self.client.post(
             "/api/fuel/",

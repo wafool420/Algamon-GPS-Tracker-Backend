@@ -1,13 +1,15 @@
-"""Shared-fleet truck and fuel APIs. Drivers may use any registered truck."""
+"""Shared-fleet truck and fuel APIs. Fuel submissions require an active vehicle assignment."""
 import json
 from decimal import Decimal, InvalidOperation
+
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse, FileResponse, Http404
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_GET
+
 from .auth_views import approved_user, is_manager
-from .models import Truck, FuelEntry
+from .models import Truck, FuelEntry, VehicleAssignment
 
 
 def number(value, label, zero=False):
@@ -91,12 +93,14 @@ def fuel_entries(request):
     user = approved_user(request)
     if not user:
         return JsonResponse({"success": False, "error": "Unauthorized"}, status=401)
+
     if request.method == "GET":
         qs = FuelEntry.objects.select_related("truck", "driver")
         truck_id = request.GET.get("truck_id", "").strip()
         if truck_id:
             qs = qs.filter(truck__truck_id=truck_id)
         return JsonResponse({"success": True, "entries": [entry_json(e) for e in qs[:200]]})
+
     try:
         if request.content_type and request.content_type.startswith("multipart/form-data"):
             data, receipt = request.POST, request.FILES.get("receipt")
@@ -120,13 +124,29 @@ def fuel_entries(request):
                 receipt.seek(0)
             except (UnidentifiedImageError, OSError, ValidationError):
                 raise ValueError("Receipt is not a valid image.")
+
         with transaction.atomic():
             truck = Truck.objects.select_for_update().get(truck_id=truck_id)
+
+            # Fuel can only be logged by the person currently using this truck.
+            assigned = VehicleAssignment.objects.filter(
+                truck=truck,
+                employee=user,
+                finished_at__isnull=True,
+            ).exists()
+            if not assigned:
+                return JsonResponse({
+                    "success": False,
+                    "error": "You can only record fuel for a vehicle currently assigned to you.",
+                }, status=403)
+
             if liters > truck.tank_capacity_liters:
                 raise ValueError("Fuel amount exceeds tank capacity.")
             # Do not claim current fuel can be inferred from purchases alone.
-            entry = FuelEntry.objects.create(truck=truck, driver=user, liters=liters,
-                                            total_cost=cost, receipt=receipt)
+            entry = FuelEntry.objects.create(
+                truck=truck, driver=user, liters=liters,
+                total_cost=cost, receipt=receipt,
+            )
             # Without GPS consumption or a tank-level reading, the balance is unknown.
             if truck.estimated_fuel_liters is not None:
                 truck.estimated_fuel_liters = None
