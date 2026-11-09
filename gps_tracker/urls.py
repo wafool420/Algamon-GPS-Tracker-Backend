@@ -54,4 +54,9 @@ urlpatterns = [
     auth_views.complete_google_profile,
     name="complete_google_profile",
 ),
+path(
+    "gps/devices/regenerate-key/",
+    gps_device_views.regenerate_device_key,
+    name="gps_regenerate_device_key",
+),
 ]
