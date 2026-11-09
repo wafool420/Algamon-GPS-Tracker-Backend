@@ -459,70 +459,100 @@ def serialize_location(location):
 # GET /api/gps/fleet/
 # ============================================================
 
+
 @approved_user_required
 @require_GET
 def fleet_locations(request):
+    """
+    Return linked GPS trackers and their truck information.
+
+    Connection status is determined using the latest
+    ESP32 heartbeat, not the latest GPS coordinate.
+
+    Online: heartbeat received within 90 seconds.
+    Offline: no heartbeat within 90 seconds.
+    """
 
     now = timezone.now()
-
-    offline_threshold = timedelta(
-        seconds=30
-    )
+    offline_threshold = timedelta(seconds=90)
 
     trucks = []
 
-    devices = GPSDevice.objects.select_related(
-        "truck"
-    ).filter(
-        truck__isnull=False
+    devices = (
+        GPSDevice.objects
+        .select_related("truck")
+        .filter(truck__isnull=False)
+        .order_by("truck__truck_id")
     )
 
     for device in devices:
-
         truck = device.truck
+        truck_id = truck.truck_id
 
-        location = GPSLocation.objects.filter(
-            truck_id=truck.truck_id
-        ).order_by(
-            "-timestamp",
-            "-id"
-        ).first()
-
-        if location is None:
-            continue
-
-        age_seconds = max(
-            0,
-            (
-                now - location.timestamp
-            ).total_seconds()
+        # Latest GPS position, if one exists
+        location = (
+            GPSLocation.objects
+            .filter(truck_id=truck_id)
+            .order_by("-timestamp", "-id")
+            .first()
         )
 
-        is_online = (
-            age_seconds
-            <= offline_threshold.total_seconds()
+        # Latest ESP32 heartbeat
+        heartbeat = (
+            GPSDeviceStatus.objects
+            .filter(truck_id=truck_id)
+            .order_by("-timestamp", "-id")
+            .first()
         )
 
-        trucks.append({
-            **serialize_location(location),
+        is_online = False
+        last_seen_seconds = None
+        last_heartbeat = None
+        gps_status = "unknown"
+
+        if heartbeat is not None:
+            last_heartbeat = heartbeat.timestamp.isoformat()
+            gps_status = heartbeat.status
+
+            last_seen_seconds = max(
+                0,
+                round(
+                    (now - heartbeat.timestamp).total_seconds()
+                ),
+            )
+
+            is_online = (
+                now - heartbeat.timestamp
+            ) <= offline_threshold
+
+        truck_data = {
+            "truck_id": truck_id,
             "name": truck.name,
             "plate_number": truck.plate_number,
             "device_id": device.device_id,
             "gps_linked": True,
             "online": is_online,
             "connection_status": (
-                "online"
-                if is_online
-                else "offline"
+                "online" if is_online else "offline"
             ),
-            "last_seen_seconds": round(
-                age_seconds
-            ),
-        })
+            "last_seen_seconds": last_seen_seconds,
+            "last_heartbeat": last_heartbeat,
+            "gps_status": gps_status,
+            "has_location": location is not None,
+            "latitude": None,
+            "longitude": None,
+            "speed": None,
+            "satellites": None,
+            "hdop": None,
+            "timestamp": None,
+        }
 
-    trucks.sort(
-        key=lambda truck: truck["truck_id"]
-    )
+        if location is not None:
+            truck_data.update(
+                serialize_location(location)
+            )
+
+        trucks.append(truck_data)
 
     return JsonResponse({
         "success": True,
