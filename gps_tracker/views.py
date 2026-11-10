@@ -129,11 +129,13 @@ def receive_gps(request):
             if satellites is not None
             else None
         )
+
         hdop = (
             float(hdop)
             if hdop is not None
             else None
         )
+
         speed = (
             float(speed)
             if speed is not None
@@ -164,7 +166,10 @@ def receive_gps(request):
         ):
             raise ValueError("Invalid speed")
 
-        # Actual GPS recording time
+        # ====================================================
+        # ORIGINAL GPS RECORDING TIME
+        # ====================================================
+
         recorded_at = None
 
         if data.get("recorded_at") is not None:
@@ -185,23 +190,62 @@ def receive_gps(request):
                     "recorded_at cannot be in the future"
                 )
 
+        # ====================================================
+        # OFFLINE STORAGE RECOVERY FLAG
+        # ====================================================
+
+        recovered_from_storage = data.get(
+            "recovered_from_storage",
+            False,
+        )
+
+        if type(recovered_from_storage) is not bool:
+            raise ValueError(
+                "recovered_from_storage must be true or false"
+            )
+
+        # ====================================================
+        # GPS LOCATION FIELDS
+        # ====================================================
+
         fields = {
             "latitude": latitude,
             "longitude": longitude,
             "satellites": satellites,
             "hdop": hdop,
             "speed": speed,
+            "recovered_from_storage": recovered_from_storage,
         }
 
+        # ====================================================
+        # SAVE LOCATION AND PREVENT DUPLICATES
+        # ====================================================
+
         if recorded_at is not None:
-            # Duplicate replay is handled by database uniqueness.
+            # A truck can have only one GPS record
+            # for each original GPS recording time.
             location, created = GPSLocation.objects.get_or_create(
                 truck_id=truck_id,
                 recorded_at=recorded_at,
                 defaults=fields,
             )
+
+            # A duplicate replay may confirm that the
+            # original record was recovered from storage.
+            # Never change an existing True flag to False.
+            if (
+                not created
+                and recovered_from_storage
+                and not location.recovered_from_storage
+            ):
+                location.recovered_from_storage = True
+                location.save(
+                    update_fields=["recovered_from_storage"]
+                )
+
         else:
-            # Compatibility with firmware without recorded_at
+            # Compatibility with older firmware that
+            # does not provide a recorded_at timestamp.
             location = GPSLocation.objects.create(
                 truck_id=truck_id,
                 **fields
@@ -217,6 +261,9 @@ def receive_gps(request):
             ),
             "id": location.id,
             "duplicate": not created,
+            "recovered_from_storage": (
+                location.recovered_from_storage
+            ),
         }, status=201 if created else 200)
 
     except (
@@ -275,6 +322,15 @@ def latest_gps(request):
         "timestamp": (
             location.recorded_at or location.timestamp
         ).isoformat(),
+        "recorded_at": (
+            location.recorded_at.isoformat()
+            if location.recorded_at
+            else None
+        ),
+        "received_at": location.timestamp.isoformat(),
+        "recovered_from_storage": (
+            location.recovered_from_storage
+        ),
     })
 
 
@@ -508,6 +564,15 @@ def serialize_location(location):
         "timestamp": (
             location.recorded_at or location.timestamp
         ).isoformat(),
+        "recorded_at": (
+            location.recorded_at.isoformat()
+            if location.recorded_at
+            else None
+        ),
+        "received_at": location.timestamp.isoformat(),
+        "recovered_from_storage": (
+            location.recovered_from_storage
+        ),
     }
 
 
