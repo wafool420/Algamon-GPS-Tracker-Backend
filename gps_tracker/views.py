@@ -2,11 +2,13 @@
 import json
 import secrets
 import hashlib
+import math
 
 from datetime import timedelta
 
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import (
@@ -30,13 +32,6 @@ from .permissions import approved_user_required
 # ============================================================
 
 def authenticated_device(request):
-    """
-    Authenticate the ESP32 using its Device ID and Device Key.
-
-    Returns the linked GPSDevice if authenticated.
-    Returns None if authentication fails or no truck is linked.
-    """
-
     device_id = request.headers.get(
         "X-Device-ID", ""
     ).strip()
@@ -94,7 +89,6 @@ def diagnostics_page(request):
 @csrf_exempt
 @require_http_methods(["POST"])
 def receive_gps(request):
-
     try:
         data = json.loads(request.body)
 
@@ -109,48 +103,121 @@ def receive_gps(request):
                 "error": "Unauthorized or unlinked GPS device",
             }, status=401)
 
-        # Determine truck automatically
         truck_id = device.truck.truck_id
 
         latitude = float(data["latitude"])
         longitude = float(data["longitude"])
 
-        if not -90 <= latitude <= 90:
+        if (
+            not math.isfinite(latitude)
+            or not -90 <= latitude <= 90
+        ):
             raise ValueError("Invalid latitude")
 
-        if not -180 <= longitude <= 180:
+        if (
+            not math.isfinite(longitude)
+            or not -180 <= longitude <= 180
+        ):
             raise ValueError("Invalid longitude")
 
         satellites = data.get("satellites")
         hdop = data.get("hdop")
         speed = data.get("speed")
 
-        location = GPSLocation.objects.create(
-            truck_id=truck_id,
-            latitude=latitude,
-            longitude=longitude,
-            satellites=(
-                int(satellites)
-                if satellites is not None
-                else None
-            ),
-            hdop=(
-                float(hdop)
-                if hdop is not None
-                else None
-            ),
-            speed=(
-                float(speed)
-                if speed is not None
-                else None
-            ),
+        satellites = (
+            int(satellites)
+            if satellites is not None
+            else None
         )
+        hdop = (
+            float(hdop)
+            if hdop is not None
+            else None
+        )
+        speed = (
+            float(speed)
+            if speed is not None
+            else None
+        )
+
+        if (
+            satellites is not None
+            and not 0 <= satellites <= 100
+        ):
+            raise ValueError("Invalid satellite count")
+
+        if (
+            hdop is not None
+            and (
+                not math.isfinite(hdop)
+                or hdop < 0
+            )
+        ):
+            raise ValueError("Invalid HDOP")
+
+        if (
+            speed is not None
+            and (
+                not math.isfinite(speed)
+                or speed < 0
+            )
+        ):
+            raise ValueError("Invalid speed")
+
+        # Actual GPS recording time
+        recorded_at = None
+
+        if data.get("recorded_at") is not None:
+            recorded_at = parse_datetime(
+                str(data["recorded_at"])
+            )
+
+            if (
+                recorded_at is None
+                or timezone.is_naive(recorded_at)
+            ):
+                raise ValueError(
+                    "recorded_at must be ISO 8601 with timezone"
+                )
+
+            if recorded_at > timezone.now() + timedelta(minutes=5):
+                raise ValueError(
+                    "recorded_at cannot be in the future"
+                )
+
+        fields = {
+            "latitude": latitude,
+            "longitude": longitude,
+            "satellites": satellites,
+            "hdop": hdop,
+            "speed": speed,
+        }
+
+        if recorded_at is not None:
+            # Duplicate replay is handled by database uniqueness.
+            location, created = GPSLocation.objects.get_or_create(
+                truck_id=truck_id,
+                recorded_at=recorded_at,
+                defaults=fields,
+            )
+        else:
+            # Compatibility with firmware without recorded_at
+            location = GPSLocation.objects.create(
+                truck_id=truck_id,
+                **fields
+            )
+            created = True
 
         return JsonResponse({
             "success": True,
-            "message": "GPS location saved",
+            "message": (
+                "GPS location saved"
+                if created
+                else "GPS location already saved"
+            ),
             "id": location.id,
-        }, status=201)
+            "duplicate": not created,
+        }, status=201 if created else 200)
 
     except (
         ValueError,
@@ -158,7 +225,6 @@ def receive_gps(request):
         KeyError,
         json.JSONDecodeError,
     ) as error:
-
         return JsonResponse({
             "success": False,
             "error": str(error),
@@ -173,19 +239,24 @@ def receive_gps(request):
 @approved_user_required
 @require_GET
 def latest_gps(request):
-
     linked_trucks = GPSDevice.objects.filter(
         truck__isnull=False
     ).values(
         "truck__truck_id"
     )
 
-    location = GPSLocation.objects.filter(
-        truck_id__in=linked_trucks
-    ).order_by(
-        "-timestamp",
-        "-id"
-    ).first()
+    location = (
+        GPSLocation.objects
+        .filter(truck_id__in=linked_trucks)
+        .annotate(
+            event_time=Coalesce(
+                "recorded_at",
+                "timestamp"
+            )
+        )
+        .order_by("-event_time", "-id")
+        .first()
+    )
 
     if location is None:
         return JsonResponse({
@@ -201,7 +272,9 @@ def latest_gps(request):
         "satellites": location.satellites,
         "hdop": location.hdop,
         "speed": location.speed,
-        "timestamp": location.timestamp.isoformat(),
+        "timestamp": (
+            location.recorded_at or location.timestamp
+        ).isoformat(),
     })
 
 
@@ -213,7 +286,6 @@ def latest_gps(request):
 @csrf_exempt
 @require_http_methods(["POST"])
 def receive_gps_status(request):
-
     try:
         data = json.loads(request.body)
 
@@ -228,16 +300,10 @@ def receive_gps_status(request):
                 "error": "Unauthorized or unlinked GPS device",
             }, status=401)
 
-        # Determine truck automatically
         truck_id = device.truck.truck_id
 
-        status = str(
-            data["status"]
-        ).strip()
-
-        satellites = int(
-            data.get("satellites", 0)
-        )
+        status = str(data["status"]).strip()
+        satellites = int(data.get("satellites", 0))
 
         if status not in (
             "waiting_for_gps_fix",
@@ -266,7 +332,6 @@ def receive_gps_status(request):
         KeyError,
         json.JSONDecodeError,
     ) as error:
-
         return JsonResponse({
             "success": False,
             "error": str(error),
@@ -281,7 +346,6 @@ def receive_gps_status(request):
 @approved_user_required
 @require_GET
 def latest_gps_status(request):
-
     heartbeat = GPSDeviceStatus.objects.order_by(
         "-timestamp",
         "-id"
@@ -310,7 +374,6 @@ def latest_gps_status(request):
 @csrf_exempt
 @require_POST
 def receive_gps_log(request):
-
     try:
         data = json.loads(request.body)
 
@@ -325,7 +388,6 @@ def receive_gps_log(request):
                 "error": "Unauthorized or unlinked GPS device",
             }, status=401)
 
-        # Determine truck automatically
         truck_id = device.truck.truck_id
 
         level = data["level"]
@@ -405,15 +467,12 @@ def receive_gps_log(request):
 @approved_user_required
 @require_GET
 def latest_gps_logs(request):
-
     logs = GPSDeviceLog.objects.all()
 
     truck_id = request.GET.get("truck_id")
 
     if truck_id:
-        logs = logs.filter(
-            truck_id=truck_id
-        )
+        logs = logs.filter(truck_id=truck_id)
 
     results = list(
         logs.values(
@@ -435,14 +494,10 @@ def latest_gps_logs(request):
 
 
 # ============================================================
-# FLEET MANAGEMENT API
+# SERIALIZE GPS LOCATION
 # ============================================================
 
 def serialize_location(location):
-    """
-    Convert GPSLocation to a JSON-compatible dictionary.
-    """
-
     return {
         "truck_id": location.truck_id,
         "latitude": location.latitude,
@@ -450,7 +505,9 @@ def serialize_location(location):
         "speed": location.speed,
         "satellites": location.satellites,
         "hdop": location.hdop,
-        "timestamp": location.timestamp.isoformat(),
+        "timestamp": (
+            location.recorded_at or location.timestamp
+        ).isoformat(),
     }
 
 
@@ -459,20 +516,9 @@ def serialize_location(location):
 # GET /api/gps/fleet/
 # ============================================================
 
-
 @approved_user_required
 @require_GET
 def fleet_locations(request):
-    """
-    Return linked GPS trackers and their truck information.
-
-    Connection status is determined using the latest
-    ESP32 heartbeat, not the latest GPS coordinate.
-
-    Online: heartbeat received within 90 seconds.
-    Offline: no heartbeat within 90 seconds.
-    """
-
     now = timezone.now()
     offline_threshold = timedelta(seconds=90)
 
@@ -489,15 +535,21 @@ def fleet_locations(request):
         truck = device.truck
         truck_id = truck.truck_id
 
-        # Latest GPS position, if one exists
+        # Most recently recorded GPS position
         location = (
             GPSLocation.objects
             .filter(truck_id=truck_id)
-            .order_by("-timestamp", "-id")
+            .annotate(
+                event_time=Coalesce(
+                    "recorded_at",
+                    "timestamp"
+                )
+            )
+            .order_by("-event_time", "-id")
             .first()
         )
 
-        # Latest ESP32 heartbeat
+        # Most recent device heartbeat
         heartbeat = (
             GPSDeviceStatus.objects
             .filter(truck_id=truck_id)
@@ -569,7 +621,6 @@ def fleet_locations(request):
 @approved_user_required
 @require_GET
 def truck_history(request):
-
     truck_id = request.GET.get(
         "truck_id", ""
     ).strip()
@@ -592,7 +643,6 @@ def truck_history(request):
         limit = int(
             request.GET.get("limit", "500")
         )
-
         offset = int(
             request.GET.get("offset", "0")
         )
@@ -612,21 +662,24 @@ def truck_history(request):
             ),
         }, status=400)
 
-    queryset = GPSLocation.objects.filter(
-        truck_id=truck_id
+    queryset = (
+        GPSLocation.objects
+        .filter(truck_id=truck_id)
+        .annotate(
+            event_time=Coalesce(
+                "recorded_at",
+                "timestamp"
+            )
+        )
     )
 
     for parameter, lookup in (
-        ("start", "timestamp__gte"),
-        ("end", "timestamp__lte"),
+        ("start", "event_time__gte"),
+        ("end", "event_time__lte"),
     ):
-
-        value = request.GET.get(
-            parameter
-        )
+        value = request.GET.get(parameter)
 
         if value:
-
             parsed = parse_datetime(value)
 
             if (
@@ -649,7 +702,7 @@ def truck_history(request):
 
     records = list(
         queryset.order_by(
-            "timestamp",
+            "event_time",
             "id"
         )[offset:offset + limit]
     )

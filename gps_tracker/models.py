@@ -1,6 +1,6 @@
 
 from django.db import models
-from django.conf import settings    
+from django.conf import settings
 
 
 class GPSLocation(models.Model):
@@ -13,12 +13,27 @@ class GPSLocation(models.Model):
     hdop = models.FloatField(null=True, blank=True)
     speed = models.FloatField(null=True, blank=True)
 
+    # Time Django received the GPS location
     timestamp = models.DateTimeField(auto_now_add=True)
+
+    # Actual time recorded by the GPS module
+    recorded_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+    )
 
     class Meta:
         ordering = ["-timestamp", "-id"]
         indexes = [
             models.Index(fields=["truck_id", "-timestamp"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["truck_id", "recorded_at"],
+                condition=models.Q(recorded_at__isnull=False),
+                name="unique_truck_recorded_gps_time",
+            ),
         ]
 
     def __str__(self):
@@ -95,7 +110,11 @@ class UserProfile(models.Model):
     )
 
     def __str__(self):
-        return f"{self.user.username} - {self.role} ({self.approval_status})"
+        return (
+            f"{self.user.username} - "
+            f"{self.role} ({self.approval_status})"
+        )
+
 
 class GoogleAccount(models.Model):
     user = models.OneToOneField(
@@ -112,13 +131,26 @@ class GoogleAccount(models.Model):
     def __str__(self):
         return self.user.username
 
+
 class Truck(models.Model):
     truck_id = models.CharField(max_length=50, unique=True)
     plate_number = models.CharField(max_length=30, blank=True)
     name = models.CharField(max_length=100, blank=True)
-    tank_capacity_liters = models.DecimalField(max_digits=8, decimal_places=2)
-    fuel_efficiency_km_per_liter = models.DecimalField(max_digits=7, decimal_places=3, default=0)
-    estimated_fuel_liters = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    tank_capacity_liters = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+    )
+    fuel_efficiency_km_per_liter = models.DecimalField(
+        max_digits=7,
+        decimal_places=3,
+        default=0,
+    )
+    estimated_fuel_liters = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -126,11 +158,29 @@ class Truck(models.Model):
 
 
 class FuelEntry(models.Model):
-    truck = models.ForeignKey(Truck, on_delete=models.PROTECT, related_name="fuel_entries")
-    driver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="fuel_entries")
-    liters = models.DecimalField(max_digits=8, decimal_places=2)
-    total_cost = models.DecimalField(max_digits=12, decimal_places=2)
-    receipt = models.ImageField(upload_to="fuel_receipts/%Y/%m/", null=True, blank=True)
+    truck = models.ForeignKey(
+        Truck,
+        on_delete=models.PROTECT,
+        related_name="fuel_entries",
+    )
+    driver = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="fuel_entries",
+    )
+    liters = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+    )
+    total_cost = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+    receipt = models.ImageField(
+        upload_to="fuel_receipts/%Y/%m/",
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -138,9 +188,19 @@ class FuelEntry(models.Model):
 
 
 class GPSDevice(models.Model):
-    """One installed tracker per truck; registration is independent of truck creation."""
-    device_id = models.CharField(max_length=80, unique=True)
-    truck = models.OneToOneField(Truck, on_delete=models.SET_NULL, null=True, blank=True, related_name="gps_device")
+    """One installed tracker per truck."""
+
+    device_id = models.CharField(
+        max_length=80,
+        unique=True,
+    )
+    truck = models.OneToOneField(
+        Truck,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="gps_device",
+    )
     api_key_hash = models.CharField(max_length=64)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -149,18 +209,41 @@ class GPSDevice(models.Model):
 
 
 class VehicleAssignment(models.Model):
-    """Historical employee usage; a NULL finished_at means the claim is active."""
-    truck = models.ForeignKey(Truck, on_delete=models.PROTECT, related_name="assignments")
-    employee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_assignments")
+    """Historical employee usage."""
+
+    truck = models.ForeignKey(
+        Truck,
+        on_delete=models.PROTECT,
+        related_name="assignments",
+    )
+    employee = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="vehicle_assignments",
+    )
     claimed_at = models.DateTimeField(auto_now_add=True)
-    finished_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         ordering = ["-claimed_at", "-id"]
         constraints = [
-            models.UniqueConstraint(fields=["truck"], condition=models.Q(finished_at__isnull=True), name="one_active_assignment_per_truck"),
-            models.UniqueConstraint(fields=["employee"], condition=models.Q(finished_at__isnull=True), name="one_active_assignment_per_employee"),
+            models.UniqueConstraint(
+                fields=["truck"],
+                condition=models.Q(finished_at__isnull=True),
+                name="one_active_assignment_per_truck",
+            ),
+            models.UniqueConstraint(
+                fields=["employee"],
+                condition=models.Q(finished_at__isnull=True),
+                name="one_active_assignment_per_employee",
+            ),
         ]
 
     def __str__(self):
-        return f"{self.truck.truck_id} / {self.employee.username}"
+        return (
+            f"{self.truck.truck_id} / "
+            f"{self.employee.username}"
+        )
