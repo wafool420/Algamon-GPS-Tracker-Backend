@@ -531,3 +531,13 @@ class ArchivedRecord(models.Model):
             f"{self.model_label} - "
             f"#{self.source_id}"
         )
+
+class GPSPairing(models.Model):
+    """Factory-provisioned identity; independent of deletable GPSDevice."""
+    device_id = models.CharField(max_length=80, unique=True)
+    secret_hash = models.CharField(max_length=64, unique=True)
+    last_poll_at = models.DateTimeField(null=True, blank=True)
+    approval_nonce = models.CharField(max_length=64, blank=True, default="")
+    approved_until = models.DateTimeField(null=True, blank=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    issued_device_pk = models.PositiveBigIntegerField(null=True, blank=True)

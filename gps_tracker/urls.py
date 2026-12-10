@@ -6,7 +6,7 @@ from . import auth_views
 from . import vehicle_views
 from . import gps_device_views
 from . import fuel_views
-from . import portal_views
+from . import portal_views, pairing_views
 
 from .views import (
     receive_gps_log,
@@ -16,6 +16,9 @@ from .views import (
 
 
 urlpatterns = [
+    path("gps/pairing/poll/", pairing_views.poll),
+    path("gps/pairing/approve/", pairing_views.approve),
+    path("gps/pairing/status/", pairing_views.status),
     # ========================================================
     # VEHICLES
     # ========================================================

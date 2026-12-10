@@ -87,6 +87,9 @@ def authenticated_device(request):
             401,
         )
 
+    from .pairing_views import confirm_pairing
+    confirm_pairing(device)
+
     if device.truck is None:
         return auth_error(
             "DEVICE_UNLINKED",
