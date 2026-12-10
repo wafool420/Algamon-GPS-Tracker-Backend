@@ -309,14 +309,14 @@ class GPSLinkTests(FleetTestSetup, TestCase):
 
         response = self.post_json(
             "/api/gps/devices/",
-            {"device_id": "D1"},
+            {"device_id": "ALG-GPS-AABBCCDDEEFF"},
             self.driver_token
         )
         self.assertEqual(response.status_code, 403)
 
         response = self.post_json(
             "/api/gps/devices/",
-            {"device_id": "D1"},
+            {"device_id": "ALG-GPS-AABBCCDDEEFF"},
             self.manager_token
         )
 
@@ -335,7 +335,7 @@ class GPSLinkTests(FleetTestSetup, TestCase):
         response = self.post_json(
             "/api/gps/",
             gps_payload,
-            HTTP_X_DEVICE_ID="D1",
+            HTTP_X_DEVICE_ID="ALG-GPS-AABBCCDDEEFF",
             HTTP_X_DEVICE_KEY=key
         )
         self.assertEqual(response.status_code, 401)
@@ -343,7 +343,7 @@ class GPSLinkTests(FleetTestSetup, TestCase):
         response = self.post_json(
             "/api/gps/devices/link/",
             {
-                "device_id": "D1",
+                "device_id": "ALG-GPS-AABBCCDDEEFF",
                 "truck_id": "T1"
             },
             self.manager_token
@@ -361,12 +361,13 @@ class GPSLinkTests(FleetTestSetup, TestCase):
             "/api/gps/fleet/",
             **self.auth(self.driver_token)
         )
-        self.assertEqual(response.json()["count"], 0)
+        self.assertEqual(response.json()["count"], 1)
+        self.assertFalse(response.json()["trucks"][0]["has_location"])
 
         response = self.post_json(
             "/api/gps/",
             gps_payload,
-            HTTP_X_DEVICE_ID="D1",
+            HTTP_X_DEVICE_ID="ALG-GPS-AABBCCDDEEFF",
             HTTP_X_DEVICE_KEY="bad"
         )
         self.assertEqual(response.status_code, 401)
@@ -374,7 +375,7 @@ class GPSLinkTests(FleetTestSetup, TestCase):
         response = self.post_json(
             "/api/gps/",
             gps_payload,
-            HTTP_X_DEVICE_ID="D1",
+            HTTP_X_DEVICE_ID="ALG-GPS-AABBCCDDEEFF",
             HTTP_X_DEVICE_KEY=key
         )
         self.assertEqual(
@@ -389,7 +390,7 @@ class GPSLinkTests(FleetTestSetup, TestCase):
 
         response = self.post_json(
             "/api/gps/devices/unlink/",
-            {"device_id": "D1"},
+            {"device_id": "ALG-GPS-AABBCCDDEEFF"},
             self.manager_token
         )
         self.assertEqual(response.status_code, 200)

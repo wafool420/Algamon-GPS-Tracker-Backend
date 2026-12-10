@@ -119,9 +119,14 @@ urlpatterns = [
         name="fleet_locations",
     ),
     path(
-        "gps/history/",
-        views.truck_history,
-        name="truck_history",
+    "gps/history/",
+    views.truck_history,
+    name="truck_history",
+    ),
+    path(
+        "gps/timeline-dates/",
+        views.timeline_dates,
+        name="gps_timeline_dates",
     ),
 
     # ========================================================

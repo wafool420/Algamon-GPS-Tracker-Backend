@@ -4,12 +4,14 @@ import secrets
 import hashlib
 import math
 
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-from django.db.models.functions import Coalesce
+from django.db.models import Q
+from django.db.models.functions import Coalesce, TruncDate
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import (
@@ -19,15 +21,17 @@ from django.views.decorators.http import (
 )
 from django.shortcuts import render
 
+from .permissions import approved_user_required
+from .archive_history import ArchiveHistoryError, archived_days, history_page
+
 from .models import (
     GPSDevice,
     GPSLocation,
     GPSDeviceStatus,
     GPSDeviceLog,
     PortalCommand,
+    ArchivedRecord,
 )
-from .permissions import approved_user_required
-
 
 # ============================================================
 # DEVICE AUTHENTICATION
@@ -222,6 +226,32 @@ def receive_gps(request):
         # ====================================================
         # SAVE LOCATION AND PREVENT DUPLICATES
         # ====================================================
+        # Check historical archives before inserting GPS data.
+        if recorded_at is not None:
+
+            active_exists = GPSLocation.objects.filter(
+                truck_id=truck_id,
+                recorded_at=recorded_at,
+            ).exists()
+
+            if not active_exists:
+
+                archived = ArchivedRecord.objects.filter(
+                    model_label=GPSLocation._meta.label,
+                    truck_id=truck_id,
+                    recorded_at=recorded_at,
+                    batch__verified=True,
+                ).first()
+
+                if archived is not None:
+                    return JsonResponse({
+                        "success": True,
+                        "message": "GPS location already archived",
+                        "id": archived.source_id,
+                        "duplicate": True,
+                        "archived": True,
+                        "recovered_from_storage": recovered_from_storage,
+                    }, status=200)
 
         if recorded_at is not None:
             # A truck can have only one GPS record
@@ -710,6 +740,37 @@ def fleet_locations(request):
     })
 
 
+# Timeline dates use Philippine local time, independent of server timezone.
+TIMELINE_TZ = ZoneInfo("Asia/Manila")
+POWER_EVENTS = ("USB_POWER_ON", "USB_POWER_OFF", "BATTERY_POWER_ON", "BATTERY_POWER_OFF")
+
+
+def timeline_day_bounds(value):
+    day = date.fromisoformat(value)
+    if day.isoformat() != value:
+        raise ValueError("date must be YYYY-MM-DD")
+    return (datetime.combine(day, time.min, tzinfo=TIMELINE_TZ),
+            datetime.combine(day + timedelta(days=1), time.min, tzinfo=TIMELINE_TZ))
+
+
+@approved_user_required
+@require_GET
+def timeline_dates(request):
+    truck_id = request.GET.get("truck_id", "").strip()
+    if not truck_id or len(truck_id) > 50:
+        return JsonResponse({"success": False, "error": "Valid truck_id required"}, status=400)
+    if not GPSDevice.objects.filter(truck__truck_id=truck_id).exists():
+        return JsonResponse({"success": False, "error": "Truck has no linked GPS device"}, status=404)
+    gps_days = GPSLocation.objects.filter(truck_id=truck_id).annotate(
+        day=TruncDate(Coalesce("recorded_at", "timestamp"), tzinfo=TIMELINE_TZ)
+    ).order_by().values_list("day", flat=True).distinct()
+    power_days = GPSDeviceLog.objects.filter(truck_id=truck_id, event__in=POWER_EVENTS).annotate(
+        day=TruncDate("timestamp", tzinfo=TIMELINE_TZ)
+    ).order_by().values_list("day", flat=True).distinct()
+    days = sorted(({d for d in gps_days if d is not None} | {d for d in power_days if d is not None} | archived_days(GPSLocation, "gps_locations", truck_id, TIMELINE_TZ) | archived_days(GPSDeviceLog, "power_events", truck_id, TIMELINE_TZ)) - {None}, reverse=True)
+    return JsonResponse({"success": True, "truck_id": truck_id, "dates": [d.isoformat() for d in days]})
+
+
 # ============================================================
 # TRUCK GPS HISTORY
 # GET /api/gps/history/
@@ -770,6 +831,17 @@ def truck_history(request):
         )
     )
 
+    start = end = lower = upper = None
+    if "date" in request.GET:
+        try:
+            start, end = timeline_day_bounds(request.GET["date"])
+        except (ValueError, OverflowError):
+            return JsonResponse({"success": False, "error": "date must be YYYY-MM-DD"}, status=400)
+        queryset = queryset.filter(
+            Q(recorded_at__gte=start, recorded_at__lt=end) |
+            Q(recorded_at__isnull=True, timestamp__gte=start, timestamp__lt=end)
+        )
+
     for parameter, lookup in (
         ("start", "event_time__gte"),
         ("end", "event_time__lte"),
@@ -791,18 +863,19 @@ def truck_history(request):
                     ),
                 }, status=400)
 
+            if parameter == "start":
+                lower = parsed
+            else:
+                upper = parsed
             queryset = queryset.filter(
                 **{lookup: parsed}
             )
 
-    total = queryset.count()
-
-    records = list(
-        queryset.order_by(
-            "event_time",
-            "id"
-        )[offset:offset + limit]
-    )
+    try:
+        records, total = history_page(queryset, "gps_locations", truck_id, offset, limit,
+                                      start=start, end=end, lower=lower, upper=upper)
+    except ArchiveHistoryError:
+        return JsonResponse({"success": False, "error": "Historical archive temporarily unavailable."}, status=503)
 
     return JsonResponse({
         "success": True,
@@ -834,12 +907,22 @@ def power_events(request):
             raise ValueError()
     except ValueError:
         return JsonResponse({"success": False, "error": "Invalid pagination"}, status=400)
-    logs = GPSDeviceLog.objects.filter(truck_id=truck_id, event__in=[
-        "USB_POWER_ON", "USB_POWER_OFF", "BATTERY_POWER_ON", "BATTERY_POWER_OFF"
-    ]).order_by("-timestamp", "-id")
-    rows = list(logs[offset:offset + limit + 1])
+    if not GPSDevice.objects.filter(truck__truck_id=truck_id).exists():
+        return JsonResponse({"success": False, "error": "Truck has no linked GPS device"}, status=404)
+    logs = GPSDeviceLog.objects.filter(truck_id=truck_id, event__in=POWER_EVENTS).annotate(event_time=Coalesce("timestamp", "timestamp"))
+    start = end = None
+    if "date" in request.GET:
+        try:
+            start, end = timeline_day_bounds(request.GET["date"])
+        except (ValueError, OverflowError):
+            return JsonResponse({"success": False, "error": "date must be YYYY-MM-DD"}, status=400)
+        logs = logs.filter(timestamp__gte=start, timestamp__lt=end)
+    try:
+        rows, total = history_page(logs, "power_events", truck_id, offset, limit, start=start, end=end, reverse=True)
+    except ArchiveHistoryError:
+        return JsonResponse({"success": False, "error": "Historical archive temporarily unavailable."}, status=503)
     return JsonResponse({"success": True, "truck_id": truck_id,
-        "has_more": len(rows) > limit, "events": [
+        "has_more": offset + len(rows) < total, "events": [
             {"id": row.pk, "event": row.event, "message": row.message,
              "received_at": row.timestamp.isoformat(), "uptime_ms": row.uptime_ms,
              "initial_state": "(initial state)" in row.message}

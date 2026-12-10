@@ -2,6 +2,7 @@
 from django.db import models
 from django.conf import settings
 from django.utils import timezone
+from django.db.models.functions import Coalesce
 
 
 class GPSLocation(models.Model):
@@ -14,27 +15,32 @@ class GPSLocation(models.Model):
     hdop = models.FloatField(null=True, blank=True)
     speed = models.FloatField(null=True, blank=True)
 
-    # Time Django received the GPS location
     timestamp = models.DateTimeField(auto_now_add=True)
 
-    # Actual time recorded by the GPS module
     recorded_at = models.DateTimeField(
         null=True,
         blank=True,
         db_index=True,
     )
 
-    # True when the GPS fix was recovered
-    # from storage after a connectivity outage.
     recovered_from_storage = models.BooleanField(
         default=False,
     )
 
     class Meta:
         ordering = ["-timestamp", "-id"]
+
         indexes = [
             models.Index(fields=["truck_id", "-timestamp"]),
+
+            models.Index(
+                models.F("truck_id"),
+                Coalesce("recorded_at", "timestamp"),
+                models.F("id"),
+                name="gps_truck_event_time_idx",
+            ),
         ]
+
         constraints = [
             models.UniqueConstraint(
                 fields=["truck_id", "recorded_at"],
@@ -47,14 +53,30 @@ class GPSLocation(models.Model):
         return f"{self.truck_id} - {self.timestamp}"
 
 
+
+
 class GPSDeviceStatus(models.Model):
     truck_id = models.CharField(max_length=50)
     status = models.CharField(max_length=40)
     satellites = models.PositiveIntegerField(default=0)
     timestamp = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["truck_id", "-timestamp", "-id"],
+                name="gps_status_truck_time_idx",
+            ),
+            models.Index(
+                fields=["timestamp"],
+                name="gps_status_cleanup_idx",
+            ),
+        ]
+
     def __str__(self):
         return f"{self.truck_id} - {self.status} - {self.timestamp}"
+
+
 
 
 class GPSDeviceLog(models.Model):
@@ -68,6 +90,17 @@ class GPSDeviceLog(models.Model):
 
     class Meta:
         ordering = ["-timestamp"]
+
+        indexes = [
+            models.Index(
+                fields=["truck_id", "event", "-timestamp", "-id"],
+                name="gps_log_truck_event_idx",
+            ),
+            models.Index(
+                fields=["timestamp"],
+                name="gps_log_cleanup_idx",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.truck_id} - {self.event} - {self.timestamp}"
@@ -381,4 +414,120 @@ class PortalCommand(models.Model):
         return (
             f"{self.device.device_id} - "
             f"Portal #{self.pk} - {self.status}"
+        )
+
+# ==========================================
+# GPS ARCHIVE MANAGEMENT
+# ==========================================
+
+class ArchiveBatch(models.Model):
+
+    CATEGORY_CHOICES = [
+        ("gps_locations", "GPS Locations"),
+        ("power_events", "Power Events"),
+        ("error_logs", "Errors and Warnings"),
+    ]
+
+    batch_id = models.CharField(
+        max_length=32,
+        unique=True,
+    )
+
+    category = models.CharField(
+        max_length=30,
+        choices=CATEGORY_CHOICES,
+    )
+
+    model_label = models.CharField(max_length=100)
+
+    file_path = models.CharField(
+        max_length=500,
+        unique=True,
+    )
+
+    record_count = models.PositiveBigIntegerField()
+
+    sha256 = models.CharField(max_length=64)
+
+    content_sha256 = models.CharField(max_length=64)
+
+    format_version = models.PositiveIntegerField(
+        default=2,
+    )
+
+    compressed_bytes = models.PositiveBigIntegerField()
+
+    created_at = models.DateTimeField(default=timezone.now)
+
+    verified = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+        indexes = [
+            models.Index(
+                fields=["category", "-created_at"],
+                name="archive_category_time_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.category} - "
+            f"{self.record_count} records"
+        )
+
+
+class ArchivedRecord(models.Model):
+
+    batch = models.ForeignKey(
+        ArchiveBatch,
+        on_delete=models.PROTECT,
+        related_name="records",
+    )
+
+    model_label = models.CharField(max_length=100)
+
+    source_id = models.PositiveBigIntegerField()
+
+    truck_id = models.CharField(max_length=50)
+
+    recorded_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    event_time = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["model_label", "source_id"],
+                name="unique_archived_source_record",
+            ),
+        ]
+
+        indexes = [
+            models.Index(
+                fields=[
+                    "model_label",
+                    "truck_id",
+                    "recorded_at",
+                ],
+                name="archive_gps_duplicate_idx",
+            ),
+            models.Index(
+                fields=[
+                    "model_label",
+                    "truck_id",
+                    "event_time",
+                ],
+                name="archive_truck_event_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.model_label} - "
+            f"#{self.source_id}"
         )

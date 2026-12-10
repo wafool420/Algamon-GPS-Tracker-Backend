@@ -29,3 +29,12 @@ staticfiles/
 .vscode/
 .idea/
 .DS_Store
+
+# GPS retention archives and local backups
+backend.zip
+gps_archives/
+gps_archives_index_test/
+gps_archives_v2_test/
+retention_backup/
+__pycache__/
+*.pyc
