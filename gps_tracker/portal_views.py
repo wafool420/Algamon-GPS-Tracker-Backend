@@ -15,7 +15,7 @@ from .models import GPSDevice, PortalCommand
 from .auth_views import approved_user, is_manager
 
 
-PORTAL_DURATION = 60
+PORTAL_DURATION = 300
 COMMAND_EXPIRATION = 60
 
 
