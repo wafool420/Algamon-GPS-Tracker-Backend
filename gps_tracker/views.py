@@ -46,8 +46,19 @@ def authenticated_device(request):
         "X-Device-Key", ""
     )
 
+    def auth_error(code, message, status):
+        return None, JsonResponse({
+            "success": False,
+            "error": message,
+            "error_code": code,
+        }, status=status)
+
     if not device_id or not key:
-        return None
+        return auth_error(
+            "MISSING_DEVICE_CREDENTIALS",
+            "Missing device credentials",
+            401,
+        )
 
     device = GPSDevice.objects.select_related(
         "truck"
@@ -55,12 +66,12 @@ def authenticated_device(request):
         device_id=device_id
     ).first()
 
-    if (
-        device is None
-        or device.truck is None
-        or not device.api_key_hash
-    ):
-        return None
+    if device is None or not device.api_key_hash:
+        return auth_error(
+            "INVALID_DEVICE_KEY",
+            "Invalid device credentials",
+            401,
+        )
 
     supplied_hash = hashlib.sha256(
         key.encode("utf-8")
@@ -70,11 +81,20 @@ def authenticated_device(request):
         device.api_key_hash,
         supplied_hash
     ):
-        return None
+        return auth_error(
+            "INVALID_DEVICE_KEY",
+            "Invalid device credentials",
+            401,
+        )
 
-    return device
+    if device.truck is None:
+        return auth_error(
+            "DEVICE_UNLINKED",
+            "GPS device is not linked to a truck",
+            403,
+        )
 
-
+    return device, None
 # ============================================================
 # DIAGNOSTICS PAGE
 # ============================================================
@@ -101,13 +121,10 @@ def receive_gps(request):
         if not isinstance(data, dict):
             raise ValueError("Expected JSON object")
 
-        device = authenticated_device(request)
+        device, auth_error = authenticated_device(request)
 
-        if device is None:
-            return JsonResponse({
-                "success": False,
-                "error": "Unauthorized or unlinked GPS device",
-            }, status=401)
+        if auth_error is not None:
+            return auth_error
 
         truck_id = device.truck.truck_id
 
@@ -380,13 +397,10 @@ def receive_gps_status(request):
         if not isinstance(data, dict):
             raise ValueError("Expected JSON object")
 
-        device = authenticated_device(request)
+        device, auth_error = authenticated_device(request)
 
-        if device is None:
-            return JsonResponse({
-                "success": False,
-                "error": "Unauthorized or unlinked GPS device",
-            }, status=401)
+        if auth_error is not None:
+            return auth_error
 
         truck_id = device.truck.truck_id
 
@@ -498,13 +512,10 @@ def receive_gps_log(request):
         if not isinstance(data, dict):
             raise ValueError("Expected JSON object")
 
-        device = authenticated_device(request)
+        device, auth_error = authenticated_device(request)
 
-        if device is None:
-            return JsonResponse({
-                "success": False,
-                "error": "Unauthorized or unlinked GPS device",
-            }, status=401)
+        if auth_error is not None:
+            return auth_error
 
         truck_id = device.truck.truck_id
 

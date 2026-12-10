@@ -338,7 +338,8 @@ class GPSLinkTests(FleetTestSetup, TestCase):
             HTTP_X_DEVICE_ID="ALG-GPS-AABBCCDDEEFF",
             HTTP_X_DEVICE_KEY=key
         )
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["error_code"], "DEVICE_UNLINKED")
 
         response = self.post_json(
             "/api/gps/devices/link/",
