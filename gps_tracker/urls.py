@@ -6,6 +6,7 @@ from . import auth_views
 from . import vehicle_views
 from . import gps_device_views
 from . import fuel_views
+from . import portal_views
 
 from .views import (
     receive_gps_log,
@@ -73,6 +74,13 @@ urlpatterns = [
         name="gps_regenerate_device_key",
     ),
 
+    # Remote configuration portal (manager only).
+    path(
+        "gps/devices/portal/",
+        portal_views.device_portal,
+        name="gps_device_portal",
+    ),
+
     # ========================================================
     # TRUCKS AND FUEL
     # ========================================================
@@ -128,6 +136,15 @@ urlpatterns = [
         "gps/status/latest/",
         views.latest_gps_status,
         name="latest_gps_status",
+    ),
+
+    # ========================================================
+    # GPS POWER EVENTS
+    # ========================================================
+    path(
+        "gps/power-events/",
+        views.power_events,
+        name="gps_power_events",
     ),
 
     # ========================================================

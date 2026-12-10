@@ -1,4 +1,3 @@
-
 """
 ALGAMON GPS TRACKER
 Device Registration, Authentication Key Management,
@@ -18,7 +17,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .auth_views import approved_user, is_manager
-from .models import GPSDevice, Truck
+from .models import GPSDevice, Truck, PortalCommand
 
 
 # ============================================================
@@ -89,6 +88,14 @@ def generate_device_key():
     return secret, secret_hash
 
 
+def invalidate_portal_commands(device):
+    """Invalidate server-side portal access after a device change."""
+    PortalCommand.objects.filter(
+        device=device,
+        status__in=["pending", "delivered", "opened"],
+    ).update(status="cancelled", portal_password="")
+
+
 # ============================================================
 # LIST AND REGISTER GPS DEVICES
 #
@@ -139,6 +146,11 @@ def devices(request):
                     else None
                 ),
                 "linked": device.truck is not None,
+                "online": device.truck_id is not None and device.is_online,
+                "last_seen_at": (
+                    device.last_seen_at.isoformat()
+                    if device.last_seen_at else None
+                ),
             })
 
         return JsonResponse({
@@ -261,11 +273,11 @@ def link_device(request):
                     ),
                 }, status=409)
 
-            device.truck = truck
-
-            device.save(
-                update_fields=["truck"]
-            )
+            if device.truck_id != truck.pk:
+                device.truck = truck
+                device.last_seen_at = None
+                device.save(update_fields=["truck", "last_seen_at"])
+                invalidate_portal_commands(device)
 
         return JsonResponse({
             "success": True,
@@ -331,10 +343,9 @@ def unlink_device(request):
             )
 
             device.truck = None
-
-            device.save(
-                update_fields=["truck"]
-            )
+            device.last_seen_at = None
+            device.save(update_fields=["truck", "last_seen_at"])
+            invalidate_portal_commands(device)
 
         return JsonResponse({
             "success": True,
@@ -392,10 +403,9 @@ def regenerate_device_key(request):
             )
 
             device.api_key_hash = secret_hash
-
-            device.save(
-                update_fields=["api_key_hash"]
-            )
+            device.last_seen_at = None
+            device.save(update_fields=["api_key_hash", "last_seen_at"])
+            invalidate_portal_commands(device)
 
         return JsonResponse({
             "success": True,

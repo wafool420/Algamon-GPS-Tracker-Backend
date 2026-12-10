@@ -1,6 +1,7 @@
 
 from django.db import models
 from django.conf import settings
+from django.utils import timezone
 
 
 class GPSLocation(models.Model):
@@ -221,6 +222,24 @@ class GPSDevice(models.Model):
     api_key_hash = models.CharField(max_length=64)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Last authenticated heartbeat from this device.
+    last_seen_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+
+    @property
+    def is_online(self):
+        if self.last_seen_at is None:
+            return False
+
+        elapsed = (
+            timezone.now() - self.last_seen_at
+        ).total_seconds()
+
+        return 0 <= elapsed <= 60
+
     def __str__(self):
         return self.device_id
 
@@ -266,4 +285,100 @@ class VehicleAssignment(models.Model):
         return (
             f"{self.truck.truck_id} / "
             f"{self.employee.username}"
+        )
+
+
+# ==========================================
+# REMOTE CONFIGURATION PORTAL COMMANDS
+# ==========================================
+
+class PortalCommand(models.Model):
+    """Remote portal request for one specific GPS device."""
+
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("delivered", "Delivered"),
+        ("opened", "Opened"),
+        ("expired", "Expired"),
+        ("failed", "Failed"),
+        ("cancelled", "Cancelled"),
+    ]
+
+    device = models.ForeignKey(
+        GPSDevice,
+        on_delete=models.CASCADE,
+        related_name="portal_commands",
+    )
+
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="portal_commands",
+    )
+
+    status = models.CharField(
+        max_length=12,
+        choices=STATUS_CHOICES,
+        default="pending",
+        db_index=True,
+    )
+
+    portal_password = models.CharField(
+        max_length=63,
+        blank=True,
+        default="",
+    )
+
+    duration = models.PositiveIntegerField(
+        default=60,
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    expires_at = models.DateTimeField(
+        db_index=True,
+    )
+
+    delivered_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    opened_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    @property
+    def is_expired(self):
+        return timezone.now() >= self.expires_at
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+        indexes = [
+            models.Index(
+                fields=["device", "status", "-created_at"],
+                name="portal_device_status_idx",
+            ),
+        ]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["device"],
+                condition=models.Q(
+                    status__in=["pending", "delivered"]
+                ),
+                name="one_active_portal_cmd_device",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.device.device_id} - "
+            f"Portal #{self.pk} - {self.status}"
         )

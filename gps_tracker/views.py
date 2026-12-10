@@ -6,6 +6,7 @@ import math
 
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.db.models.functions import Coalesce
@@ -23,6 +24,7 @@ from .models import (
     GPSLocation,
     GPSDeviceStatus,
     GPSDeviceLog,
+    PortalCommand,
 )
 from .permissions import approved_user_required
 
@@ -370,17 +372,47 @@ def receive_gps_status(request):
         if not 0 <= satellites <= 100:
             raise ValueError("Invalid satellite count")
 
-        heartbeat = GPSDeviceStatus.objects.create(
-            truck_id=truck_id,
-            status=status,
-            satellites=satellites,
-        )
+        with transaction.atomic():
+            current = GPSDevice.objects.select_for_update().get(pk=device.pk)
+            if current.truck_id != device.truck_id or current.api_key_hash != device.api_key_hash:
+                return JsonResponse({"success": False, "error": "Device authorization changed"}, status=401)
 
-        return JsonResponse({
-            "success": True,
-            "message": "GPS heartbeat saved",
-            "id": heartbeat.id,
-        }, status=201)
+            now = timezone.now()
+            heartbeat = GPSDeviceStatus.objects.create(
+                truck_id=truck_id,
+                status=status,
+                satellites=satellites,
+            )
+            current.last_seen_at = now
+            current.save(update_fields=["last_seen_at"])
+
+            commands = PortalCommand.objects.filter(device=current)
+            opened_id = data.get("opened_portal_command_id")
+            received_id = data.get("last_portal_command_id")
+            if type(opened_id) is int and 0 < opened_id <= 4294967295:
+                commands.filter(pk=opened_id, delivered_at__isnull=False,
+                    status__in=["delivered", "expired"]).update(
+                    status="opened", opened_at=now)
+            if type(received_id) is int and 0 < received_id <= 4294967295 and received_id != opened_id:
+                commands.filter(pk=received_id, status="delivered").update(status="failed")
+
+            active = commands.filter(status__in=["pending", "delivered"])
+            active.filter(expires_at__lte=now).update(status="expired")
+            response = {"success": True, "message": "GPS heartbeat saved", "id": heartbeat.id}
+            if data.get("portal_active") is not True and type(received_id) is int and 0 <= received_id <= 4294967295:
+                command = active.filter(expires_at__gt=now, pk__gt=received_id,
+                    pk__lte=4294967295).order_by("id").first()
+                if command and 12 <= len(command.portal_password) <= 63 and now < command.expires_at <= now + timedelta(seconds=60):
+                    command.status = "delivered"
+                    if command.delivered_at is None:
+                        command.delivered_at = now
+                    command.save(update_fields=["status", "delivered_at"])
+                    response.update(command="OPEN_PORTAL", command_id=command.pk,
+                        target_device_id=current.device_id,
+                        expires_at=int(command.expires_at.timestamp()),
+                        portal_password=command.portal_password, duration=command.duration)
+
+        return JsonResponse(response, status=201)
 
     except (
         ValueError,
@@ -786,3 +818,29 @@ def truck_history(request):
             for record in records
         ],
     })
+
+
+# USB and backup battery power event history
+@approved_user_required
+@require_GET
+def power_events(request):
+    truck_id = request.GET.get("truck_id", "").strip()
+    if not truck_id or len(truck_id) > 50:
+        return JsonResponse({"success": False, "error": "Valid truck_id required"}, status=400)
+    try:
+        limit = int(request.GET.get("limit", "100"))
+        offset = int(request.GET.get("offset", "0"))
+        if not 1 <= limit <= 1000 or offset < 0:
+            raise ValueError()
+    except ValueError:
+        return JsonResponse({"success": False, "error": "Invalid pagination"}, status=400)
+    logs = GPSDeviceLog.objects.filter(truck_id=truck_id, event__in=[
+        "USB_POWER_ON", "USB_POWER_OFF", "BATTERY_POWER_ON", "BATTERY_POWER_OFF"
+    ]).order_by("-timestamp", "-id")
+    rows = list(logs[offset:offset + limit + 1])
+    return JsonResponse({"success": True, "truck_id": truck_id,
+        "has_more": len(rows) > limit, "events": [
+            {"id": row.pk, "event": row.event, "message": row.message,
+             "received_at": row.timestamp.isoformat(), "uptime_ms": row.uptime_ms,
+             "initial_state": "(initial state)" in row.message}
+            for row in rows[:limit]]})
